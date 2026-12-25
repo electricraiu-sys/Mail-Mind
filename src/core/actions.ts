@@ -30,6 +30,8 @@ export interface ExecuteOptions {
   folderId?: string;
   tag?: string;
   source?: string;
+  /** Add to the last undo entry from the same source instead of a new one, so background work can't push the user's own actions out of the log. */
+  mergeUndo?: boolean;
   onProgress?: (done: number, total: number) => void;
   /**
    * Called if this action has to wait for an earlier one to finish first, and again whenever its place in the
@@ -65,6 +67,7 @@ export interface ExecuteResult {
 const BATCH = 50;
 const LOG_KEY = 'undoLog';
 const MAX_LOG = 50;
+const MAX_MERGED_ITEMS = 2000;
 
 export const MOVE_KINDS: ActionKind[] = ['delete', 'move', 'archive'];
 
@@ -138,6 +141,10 @@ export function executeAction(kind: ActionKind, messageIds: number[], opts: Exec
   return enqueue(job, () => executeNow(kind, messageIds, opts, job));
 }
 
+function labelFor(kind: ActionKind, count: number, tag?: string): string {
+  return `${ACTION_LABELS[kind]}${tag ? ` "${tag}"` : ''} — ${count} email${count === 1 ? '' : 's'}`;
+}
+
 async function executeNow(kind: ActionKind, messageIds: number[], opts: ExecuteOptions, job?: QueueJob): Promise<ExecuteResult> {
   if (kind === 'move' && !opts.folderId) throw new Error('A destination folder is required for move.');
   if (kind === 'tag' && !opts.tag) throw new Error('A tag is required.');
@@ -164,7 +171,7 @@ async function executeNow(kind: ActionKind, messageIds: number[], opts: ExecuteO
     id: `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     time: Date.now(),
     kind,
-    label: `${ACTION_LABELS[kind]}${opts.tag ? ` "${opts.tag}"` : ''} — ${targets.length} email${targets.length === 1 ? '' : 's'}`,
+    label: labelFor(kind, targets.length, opts.tag),
     count: targets.length,
     destFolderIds: [],
     items: targets.map((h) => ({
@@ -237,7 +244,7 @@ async function executeNow(kind: ActionKind, messageIds: number[], opts: ExecuteO
     }
   }
 
-  if (entry.count > 0) await pushUndo(entry);
+  if (entry.count > 0) await pushUndo(entry, opts);
   return { entry, skipped };
 }
 
@@ -267,9 +274,16 @@ export async function getUndoLog(): Promise<UndoEntry[]> {
   return (s?.[LOG_KEY] as UndoEntry[]) ?? [];
 }
 
-async function pushUndo(entry: UndoEntry): Promise<void> {
+async function pushUndo(entry: UndoEntry, opts: ExecuteOptions): Promise<void> {
   const log = await getUndoLog();
-  log.unshift(entry);
+  const same = opts.mergeUndo
+    ? log.findIndex((e) => !e.undone && e.kind === entry.kind && e.source === entry.source && e.items.length + entry.items.length <= MAX_MERGED_ITEMS)
+    : -1;
+  if (same >= 0) {
+    const [old] = log.splice(same, 1);
+    const items = [...old.items, ...entry.items];
+    log.unshift({ ...old, time: entry.time, items, count: items.length, label: labelFor(entry.kind, items.length, opts.tag) });
+  } else log.unshift(entry);
   await messenger.storage.local.set({ [LOG_KEY]: log.slice(0, MAX_LOG) });
 }
 

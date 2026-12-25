@@ -19,7 +19,7 @@ MailMind scans 2021, groups the mail by sender, and shows a review list like *"j
 3. **Build the add-on**, or use the `.xpi` already in `artifacts/`:
    ```bash
    npm install
-   npm run package        # → artifacts/mailmind-0.5.0.xpi
+   npm run package        # → artifacts/mailmind-0.9.0.xpi
    ```
 4. In Thunderbird, go to **Tools → Add-ons and Themes → ⚙ → Install Add-on From File…** and pick the `.xpi`. Thunderbird warns that MailMind has full access to Thunderbird. This is because of a small read-only Experiment (`src/experiments/gloda`) that looks up words in Thunderbird's Global Search index, so "find all emails about…" finishes in about a second. It never changes mail or settings. If it is unavailable (indexing switched off under **Settings → General → Indexing**, or broken by a Thunderbird update), MailMind falls back to reading emails itself, which is slower.
 5. Open MailMind's settings from the add-on's **Preferences** or the chat's **Settings** button, then click **Test connection & load models**. The default is `gemma4:latest` on `http://localhost:11434/v1`.
@@ -72,7 +72,7 @@ For development, run `npm run build` and load `dist/manifest.json` through **Deb
 - **Deleted mail goes to Trash.** Anything already in Trash is skipped, so nothing is ever deleted permanently. Every action is logged, and **Undo** finds the messages by their Message-ID and moves them back.
 - **Email content is treated as untrusted.** It's marked off in prompts, and the AI is told not to follow instructions inside emails. Even if an email does trick it, the worst it can do is suggest something you can reject.
 - **Nothing leaves your computer.** MailMind only connects to the AI server you set. It warns you if that server isn't on your computer or local network. There's no telemetry. The one exception is **Unsubscribe**: when you click it for a sender, MailMind contacts that sender's unsubscribe link (one-click POST after Thunderbird asks your permission for that site, no cookies), opens their page in your browser, or opens an unsubscribe email that you send yourself.
-- **Automation is off by default.** Auto-tagging only touches new mail from the last 2 days, at most 50 messages at a time, and every batch appears under *Recent actions* with Undo. The daily briefing only reads mail.
+- **Automation is off by default.** Auto-tagging only touches new mail from the last 2 days, at most 50 messages at a time, and every batch appears under *Recent actions* with Undo. To tag mail you already have, set **Settings → Automation → Also tag mail I already have**. It works back from the newest mail, 8 emails per AI request, for most of every minute until it's done, and pauses when you use the AI. *Recent actions* groups these by tag. The daily briefing only reads mail.
 - **Junk scores are saved, not acted on.** New mail's senders get an AI junk score as they arrive, and a background scan slowly scores older mail (one month at a time, at most one AI request per minute). It pauses whenever the chat, popups or new-mail automation need the AI, and stops its current request so yours runs right away. A clean-up then reuses these scores instead of asking the AI again. **"👍 Not junk" always overrides a saved score** (and deletes it). Pressing Junk / Not Junk in Thunderbird makes MailMind judge that sender again, and so does writing to them. Scores also expire after 60 days. Both can be switched off, and the scores cleared, in Settings.
 - **Judge single emails, not just senders.** In the clean-up review, each email has its own 👍 / 👎 (copies with the same subject get the same answer), and the bottom 👍 Not junk / 👎 Junk buttons judge only the ticked emails when just some of a sender's are ticked. Emails you keep are protected by the delete warning; emails you call junk nudge their sender towards junk. Both are shown to the AI as examples, so it learns, say, that a shop's invoices matter but its review requests don't. Nothing is moved.
 - **Categories.** Every sender gets a built-in category: junk, promo, newsletter, social, notification, security, order update, travel / booking, bills / finance, personal or important. Bills are never suggested for clean-up and always ask before deleting. Recent security codes are protected; ones older than 30 days are fair game.
@@ -106,6 +106,7 @@ src/
     followups.ts            "Waiting on them" / "waiting on you"
     unsubscribe.ts          List-Unsubscribe parsing, ranking newsletters, unsubscribing
     autotag.ts              Optional AI tagging of new mail
+    tagBackfill.ts          Optional tagging of mail already in the mailbox, month by month
     digest.ts               Daily briefing
   ui/
     chat/                   Chat page + review cards

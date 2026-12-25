@@ -93,9 +93,10 @@ export async function runBackfillStep(deps: {
   }
   state.lastRunAt = now;
 
+  const stats = { scanned: 0, complete: true };
   const headers = await collectMessages(
     { fromDate: state.month, toDate: state.month },
-    { signal: deps.signal, deadline: now + QUERY_MS, filter: (h) => !hasUse(h.folder, ...SKIP_FOLDERS) },
+    { signal: deps.signal, stats, deadline: now + QUERY_MS, filter: (h) => !hasUse(h.folder, ...SKIP_FOLDERS) },
   );
   const [mine, kept, junk, saved] = await Promise.all([getMyAddresses(), getKeptSenders().catch(() => []), getJunkSenders().catch(() => []), getSavedVerdicts()]);
   const keptIdx = indexKept(kept);
@@ -130,7 +131,8 @@ export async function runBackfillStep(deps: {
   }
 
   if (!todo.length) {
-    advance(state, headers.length > 0, now);
+    // A search that timed out doesn't show the month is empty.
+    advance(state, headers.length > 0 || !stats.complete, now);
     await saveState(state);
     return state.finishedAt ? 'finished' : 'advanced';
   }

@@ -94,6 +94,18 @@
       <h2>Automation <span class="muted small">(tagging and the briefing are off by default)</span></h2>
       <label class="row"><input id="autoTag" type="checkbox"> Tag new mail with the AI</label>
       <p class="muted small">New emails (from the last 2 days, up to 50 at a time) get one MailMind tag. Every batch shows up under Recent actions and can be undone.</p>
+      <div class="row">
+        <label for="autoTagBackMonths">Also tag mail I already have:</label>
+        <select id="autoTagBackMonths" style="width:auto">
+          <option value="0">Off</option>
+          <option value="1">last month</option>
+          <option value="3">last 3 months</option>
+          <option value="12">last 12 months</option>
+          <option value="-1">all of it</option>
+        </select>
+      </div>
+      <p class="muted small">Works through untagged mail in the background, newest first, several emails per AI request. Keeps the AI busy until it’s done, but pauses whenever you use the chat or popups. Mail in Sent, Junk and Trash is skipped. Undo it per tag under Recent actions.</p>
+      <p id="tag-status" class="small"></p>
       <div id="tagKeys" class="row small" style="flex-wrap:wrap"></div>
       <details id="tag-add" style="margin-top:8px">
         <summary class="small">Add your own tag</summary>

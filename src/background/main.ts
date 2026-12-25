@@ -1,11 +1,12 @@
 import '../core/aiActivity'; // report this script's AI use so the background junk scan gives way
 import { getSettings, type Settings } from '../core/settings';
-import { LlmClient } from '../core/llm';
+import { LlmClient, describeLlmError } from '../core/llm';
 import { applyRules } from '../core/rules';
 import { getMyAddresses, getSentRecipients, hasUse, NON_MAIL_FOLDERS } from '../core/mail';
 import { parseAddress } from '../core/text';
 import { forgetSenders, scoreNewMail } from '../core/junkScores';
 import { runBackfillStep, runDiscoveryStep } from '../core/backfill';
+import { noteTagError, runTagBackfillStep } from '../core/tagBackfill';
 import { groupBySender, scoreGroups } from '../core/triage';
 import { placeSenders } from '../core/smartCategories';
 import { getAiActivity, isAiBusy, onAiActivity } from '../core/aiActivity';
@@ -133,9 +134,11 @@ messenger.messages.onNewMailReceived.addListener(async (folder: any, messageList
     if (s.autoTag && llm) {
       try {
         const tagged = await autoTagNew(headers, llm, activeTags(s), Date.now(), allTags(s).map((t) => t.key));
+        await noteTagError(null);
         if (tagged) console.info(`MailMind auto-tagged ${tagged} new message(s)`);
       } catch (e) {
         console.warn('MailMind: auto-tag failed', e);
+        await noteTagError(describeLlmError(e, s.baseUrl));
       }
     }
     const n = await applyRules(headers, llm);
@@ -174,16 +177,20 @@ async function sentRecipients(): Promise<Set<string>> {
   return sentCache.set;
 }
 
-// ---------- Background junk scan of older mail ----------
+// ---------- Background work on older mail: junk scores, smart categories, tags ----------
 const BACKFILL_ALARM = 'mailmind-junk-backfill';
+/** Older mail is tagged for up to this long per tick (one tick a minute). */
+const TAG_BUDGET_MS = 50_000;
 let backfill: AbortController | null = null;
 
 // Anything else that needs the AI (chat, popups, rules, auto-tag, briefing) stops the scan's current request at once.
 onAiActivity(() => backfill?.abort());
 
+const wantsBackfill = (s: Settings) => !!s.model && !!(s.junkBackfill || s.smartCategories || s.autoTagBackMonths);
+
 async function scheduleBackfill(s?: Settings): Promise<void> {
   s ??= await getSettings();
-  if ((s.junkBackfill || s.smartCategories) && s.model) {
+  if (wantsBackfill(s)) {
     if (!(await messenger.alarms.get(BACKFILL_ALARM))) messenger.alarms.create(BACKFILL_ALARM, { delayInMinutes: 2, periodInMinutes: 1 });
   } else {
     await messenger.alarms.clear(BACKFILL_ALARM);
@@ -194,28 +201,52 @@ async function scheduleBackfill(s?: Settings): Promise<void> {
 async function runBackfill(): Promise<void> {
   if (backfill) return;
   const s = await getSettings();
-  if (!(s.junkBackfill || s.smartCategories) || !s.model || isAiBusy(await getAiActivity())) return;
+  if (!wantsBackfill(s) || isAiBusy(await getAiActivity())) return;
   const controller = (backfill = new AbortController());
+  const llm = new LlmClient({ baseUrl: s.baseUrl, apiKey: s.apiKey, model: s.model, temperature: 0, priority: 'background' });
   try {
-    const llm = new LlmClient({ baseUrl: s.baseUrl, apiKey: s.apiKey, model: s.model, temperature: 0, priority: 'background' });
-    const sentTo = await sentRecipients();
-    // A few quick steps per tick (months with nothing left to score are cheap); at most one AI request.
-    // Weekly: look for new smart-category ideas. That's this tick's one AI request when it runs.
-    if (s.smartCategories && (await runDiscoveryStep({ llm, signal: controller.signal })) !== null) return;
-    for (let i = 0; i < 6 && !controller.signal.aborted; i++) {
-      const outcome = await runBackfillStep({
-        llm,
-        sentTo,
-        signal: controller.signal,
-        scoreJunk: s.junkBackfill,
-        placeCategories: s.smartCategories,
-      });
-      if (outcome !== 'advanced') break;
-    }
+    if (s.junkBackfill || s.smartCategories) await scanSenders(s, llm, controller.signal);
   } catch (e) {
-    if (!(e instanceof DOMException && e.name === 'AbortError')) console.warn('MailMind: background junk scan failed', e);
+    if (!isAbort(e)) console.warn('MailMind: background junk scan failed', e);
+  }
+  try {
+    if (s.autoTagBackMonths && !controller.signal.aborted) await tagOlderMail(s, llm, controller.signal);
+  } catch (e) {
+    if (!isAbort(e)) {
+      console.warn('MailMind: tagging older mail failed', e);
+      await noteTagError(describeLlmError(e, s.baseUrl)).catch(() => {});
+    }
   } finally {
     backfill = null;
+  }
+}
+
+const isAbort = (e: unknown) => e instanceof DOMException && e.name === 'AbortError';
+
+async function tagOlderMail(s: Settings, llm: LlmClient, signal: AbortSignal): Promise<void> {
+  const until = Date.now() + TAG_BUDGET_MS;
+  const allKeys = allTags(s).map((t) => t.key);
+  while (Date.now() < until && !signal.aborted) {
+    const outcome = await runTagBackfillStep({ llm, defs: activeTags(s), allKeys, back: s.autoTagBackMonths, signal });
+    if (outcome === 'tagged') await noteTagError(null);
+    if (outcome === 'idle' || outcome === 'finished') return;
+  }
+}
+
+async function scanSenders(s: Settings, llm: LlmClient, signal: AbortSignal): Promise<void> {
+  const sentTo = await sentRecipients();
+  // A few quick steps per tick (months with nothing left to score are cheap); at most one AI request.
+  // Weekly: look for new smart-category ideas. That's this tick's one AI request when it runs.
+  if (s.smartCategories && (await runDiscoveryStep({ llm, signal })) !== null) return;
+  for (let i = 0; i < 6 && !signal.aborted; i++) {
+    const outcome = await runBackfillStep({
+      llm,
+      sentTo,
+      signal,
+      scoreJunk: s.junkBackfill,
+      placeCategories: s.smartCategories,
+    });
+    if (outcome !== 'advanced') break;
   }
 }
 
@@ -323,7 +354,8 @@ messenger.storage.onChanged.addListener((changes: any, area: string) => {
   const a = changes.settings.oldValue ?? {};
   const b = changes.settings.newValue ?? {};
   if (a.digestEnabled !== b.digestEnabled || a.digestTime !== b.digestTime) scheduleDigest();
-  if (a.junkBackfill !== b.junkBackfill || a.smartCategories !== b.smartCategories || a.model !== b.model) scheduleBackfill();
+  if (a.autoTagBackMonths !== b.autoTagBackMonths) backfill?.abort(); // the next tick uses the new setting
+  if (a.junkBackfill !== b.junkBackfill || a.smartCategories !== b.smartCategories || a.autoTagBackMonths !== b.autoTagBackMonths || a.model !== b.model) scheduleBackfill();
 });
 
 scheduleBackfill().catch((e) => console.warn('MailMind: junk scan scheduling failed', e));

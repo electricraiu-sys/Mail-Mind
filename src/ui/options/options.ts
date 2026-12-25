@@ -16,6 +16,7 @@ import {
   renameCategory,
   setSenderCategory,
 } from '../../core/smartCategories';
+import { getTagBackfillState, getTagError } from '../../core/tagBackfill';
 import { describeRule } from '../chat/cards';
 import { clearConversations } from '../../core/conversations';
 import { allTags, ensureTags, makeCustomTag, type TagDef, type TagSuggestion } from '../../core/autotag';
@@ -31,6 +32,7 @@ function fill(s: Settings) {
   for (const f of NUM_FIELDS) input(f).value = String(s[f]);
   for (const f of BOOL_FIELDS) input(f).checked = !!s[f];
   ($('#toolMode') as HTMLSelectElement).value = s.toolMode;
+  ($('#autoTagBackMonths') as HTMLSelectElement).value = String(s.autoTagBackMonths);
   input('digestTime').value = s.digestTime;
   renderTags(s);
   $('#detected').textContent = s.toolMode === 'auto' && s.detectedToolMode ? `Detected: ${s.detectedToolMode === 'json' ? 'compatibility mode' : 'native'}` : '';
@@ -45,6 +47,7 @@ function read(): Partial<Settings> {
   }
   for (const f of BOOL_FIELDS) (out as any)[f] = input(f).checked;
   out.toolMode = ($('#toolMode') as HTMLSelectElement).value as Settings['toolMode'];
+  out.autoTagBackMonths = Number(($('#autoTagBackMonths') as HTMLSelectElement).value) || 0;
   if (/^\d{1,2}:\d{2}$/.test(input('digestTime').value)) out.digestTime = input('digestTime').value;
   out.autoTagKeys = tagKeysFor(checkedTagKeys(), shownTags);
   return out;
@@ -435,7 +438,22 @@ async function renderJunkStatus() {
       : `Background scan is working through ${month(state.month)}.`;
   $('#junk-status').textContent = `${n.toLocaleString()} sender${n === 1 ? '' : 's'} have a saved junk score. ${scan}`;
 }
+
+async function renderTagStatus() {
+  const [s, state, error] = await Promise.all([getSettings(), getTagBackfillState(), getTagError()]);
+  const parts: string[] = [];
+  if (s.autoTagBackMonths) {
+    if (!state) parts.push('Older mail: starting within a couple of minutes.');
+    else {
+      const month = new Date(`${state.month}-01T00:00:00`).toLocaleDateString(undefined, { year: 'numeric', month: 'long' });
+      parts.push(`${state.tagged.toLocaleString()} older email${state.tagged === 1 ? '' : 's'} tagged. ${state.finishedAt ? 'All caught up.' : `Working through ${month}.`}`);
+    }
+  }
+  if (error && (s.autoTag || s.autoTagBackMonths)) parts.push(`⚠ Tagging last failed: ${error}`);
+  $('#tag-status').textContent = parts.join(' ');
+}
 messenger.storage.onChanged.addListener((changes: any, area: string) => {
+  if (area === 'local' && (changes.tagBackfill || changes.tagError || changes.settings)) renderTagStatus();
   if (area === 'local' && (changes.junkScores || changes.junkBackfill)) renderJunkStatus();
   if (area === 'local' && (changes.smartCategories || changes.smartSuggestions)) renderSmart();
 });
@@ -444,6 +462,7 @@ messenger.storage.onChanged.addListener((changes: any, area: string) => {
   fill(await getSettings());
   fillTbTagList();
   renderJunkStatus();
+  renderTagStatus();
   renderSmart();
   renderRules();
   renderKept();

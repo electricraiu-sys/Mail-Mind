@@ -18,6 +18,8 @@ export interface Settings {
   learnStyleFromSent: boolean;
   /** AI-tag new mail (Needs reply, Receipt, …). Off by default. */
   autoTag: boolean;
+  /** Also tag mail already in the mailbox, this many months back: 0 = off, -1 = everything. */
+  autoTagBackMonths: number;
   /** Tag keys auto-tagging may use (empty = all). */
   autoTagKeys: string[];
   /** The user's own tags (added by hand or accepted from the AI's suggestions). */
@@ -49,6 +51,7 @@ export const DEFAULT_SETTINGS: Settings = {
   warnMissingAttachment: true,
   learnStyleFromSent: true,
   autoTag: false,
+  autoTagBackMonths: 0,
   autoTagKeys: [],
   customTags: [],
   junkScoreNewMail: true,
