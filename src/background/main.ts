@@ -6,7 +6,8 @@ import { getMyAddresses, getSentRecipients, hasUse, NON_MAIL_FOLDERS } from '../
 import { parseAddress } from '../core/text';
 import { forgetSenders, scoreNewMail } from '../core/junkScores';
 import { runBackfillStep, runDiscoveryStep } from '../core/backfill';
-import { noteTagError, runTagBackfillStep } from '../core/tagBackfill';
+import { noteTagError, runTagBackfillStep, newTagQueue, TAG_BATCH } from '../core/tagBackfill';
+import { refreshContextInfo, SMALL_CONTEXT } from '../core/contextSize';
 import { groupBySender, scoreGroups } from '../core/triage';
 import { placeSenders } from '../core/smartCategories';
 import { getAiActivity, isAiBusy, onAiActivity } from '../core/aiActivity';
@@ -185,8 +186,9 @@ async function sentRecipients(): Promise<Set<string>> {
 
 // ---------- Background work on older mail: junk scores, smart categories, tags ----------
 const BACKFILL_ALARM = 'mailmind-junk-backfill';
-/** Older mail is tagged for up to this long per tick (one tick a minute). */
+/** Older mail is tagged for this long before the sender scan gets another turn. */
 const TAG_BUDGET_MS = 50_000;
+const tagQueue = newTagQueue();
 let backfill: AbortController | null = null;
 
 // Anything else that needs the AI (chat, popups, rules, auto-tag, briefing) stops the scan's current request at once.
@@ -204,11 +206,21 @@ async function scheduleBackfill(s?: Settings): Promise<void> {
   }
 }
 
+/** Works until nothing is left to tag, something else needs the AI, or a step fails; the next tick then carries on. */
 async function runBackfill(): Promise<void> {
   if (backfill) return;
-  const s = await getSettings();
-  if (!wantsBackfill(s) || isAiBusy(await getAiActivity())) return;
   const controller = (backfill = new AbortController());
+  try {
+    while (!controller.signal.aborted && (await backfillRound(controller)));
+  } finally {
+    backfill = null;
+  }
+}
+
+/** One turn each for the sender scan and tagging. Returns true if there is more to tag. */
+async function backfillRound(controller: AbortController): Promise<boolean> {
+  const s = await getSettings();
+  if (!wantsBackfill(s) || isAiBusy(await getAiActivity())) return false;
   const llm = new LlmClient({ baseUrl: s.baseUrl, apiKey: s.apiKey, model: s.model, temperature: 0, priority: 'background' });
   try {
     if (s.junkBackfill || s.smartCategories) await scanSenders(s, llm, controller.signal);
@@ -216,27 +228,30 @@ async function runBackfill(): Promise<void> {
     if (!isAbort(e)) console.warn('MailMind: background junk scan failed', e);
   }
   try {
-    if (s.autoTagBackMonths && !controller.signal.aborted) await tagOlderMail(s, llm, controller.signal);
+    if (s.autoTagBackMonths && !controller.signal.aborted) return await tagOlderMail(s, llm, controller.signal);
   } catch (e) {
     if (!isAbort(e)) {
       console.warn('MailMind: tagging older mail failed', e);
       await noteTagError(describeLlmError(e, s.baseUrl)).catch(() => {});
     }
-  } finally {
-    backfill = null;
   }
+  return false;
 }
 
 const isAbort = (e: unknown) => e instanceof DOMException && e.name === 'AbortError';
 
-async function tagOlderMail(s: Settings, llm: LlmClient, signal: AbortSignal): Promise<void> {
+async function tagOlderMail(s: Settings, llm: LlmClient, signal: AbortSignal): Promise<boolean> {
   const until = Date.now() + TAG_BUDGET_MS;
   const allKeys = allTags(s).map((t) => t.key);
+  const context = await refreshContextInfo(s);
+  // A small context has no room for a full batch and the model's reasoning about it.
+  const batchSize = context && context.tokens < SMALL_CONTEXT ? TAG_BATCH / 2 : TAG_BATCH;
   while (Date.now() < until && !signal.aborted) {
-    const outcome = await runTagBackfillStep({ llm, defs: activeTags(s), allKeys, back: s.autoTagBackMonths, signal });
+    const outcome = await runTagBackfillStep({ llm, defs: activeTags(s), allKeys, back: s.autoTagBackMonths, signal, queue: tagQueue, batchSize });
     if (outcome === 'tagged') await noteTagError(null);
-    if (outcome === 'idle' || outcome === 'finished') return;
+    if (outcome === 'idle' || outcome === 'finished') return false;
   }
+  return true;
 }
 
 async function scanSenders(s: Settings, llm: LlmClient, signal: AbortSignal): Promise<void> {

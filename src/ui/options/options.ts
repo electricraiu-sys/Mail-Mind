@@ -1,6 +1,7 @@
 import { el, $ } from '../dom';
 import { getSettings, saveSettings, isLocalUrl, originPattern, type Settings } from '../../core/settings';
 import { LlmClient, describeLlmError } from '../../core/llm';
+import { contextWarning, getContextInfo, RECOMMENDED_CONTEXT, refreshContextInfo, type ContextInfo } from '../../core/contextSize';
 import { getRules, updateRule, deleteRule } from '../../core/rules';
 import { getUndoLog, undo } from '../../core/actions';
 import { getJunkSenders, getKeptSenders, unkeepSender, unmarkJunkSender, type KeptSender } from '../../core/feedback';
@@ -230,6 +231,17 @@ $('#btn-digest-now').addEventListener('click', async () => {
   }
 });
 
+function showContext(info: ContextInfo | null) {
+  const r = $('#context-result');
+  const warning = contextWarning(info);
+  r.className = `small ${warning ? 'err-text' : 'muted'}`;
+  r.textContent = !info
+    ? `Context size: this server doesn't say. MailMind needs about ${RECOMMENDED_CONTEXT.toLocaleString()} tokens.`
+    : warning
+      ? `⚠ ${warning}`
+      : `Context size: ${info.tokens.toLocaleString()} tokens${info.tokens < RECOMMENDED_CONTEXT ? `. That works; ${RECOMMENDED_CONTEXT.toLocaleString()} is better for long conversations.` : ' ✓'}`;
+}
+
 $('#btn-test').addEventListener('click', async () => {
   const r = $('#test-result');
   const url = input('baseUrl').value.trim();
@@ -254,7 +266,7 @@ $('#btn-test').addEventListener('click', async () => {
       const reply = await llm.complete('Reply with the single word: ready', 'Are you ready?');
       r.textContent = `✓ Connected — ${models.length} models. “${llm.config.model}” replied: ${reply.trim().slice(0, 40)}`;
     }
-    await save();
+    showContext(await refreshContextInfo(await save()));
   } catch (e) {
     r.className = 'small err-text';
     r.textContent = describeLlmError(e, url);
@@ -459,7 +471,10 @@ messenger.storage.onChanged.addListener((changes: any, area: string) => {
 });
 
 (async () => {
-  fill(await getSettings());
+  const s = await getSettings();
+  fill(s);
+  const context = await getContextInfo(s);
+  if (context) showContext(context);
   fillTbTagList();
   renderJunkStatus();
   renderTagStatus();

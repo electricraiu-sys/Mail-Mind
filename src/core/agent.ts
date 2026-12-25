@@ -41,6 +41,8 @@ export interface AgentOptions {
   /** Conversation so far (user/assistant/tool messages, no system). Mutated in place. */
   history: ChatMessage[];
   tools: ToolHandler[];
+  /** Names of the tools to describe to the model, to save space (default all). The others still work if it asks for one. */
+  offer?: Set<string>;
   mode: 'native' | 'json';
   maxSteps?: number;
   maxToolResultChars?: number;
@@ -110,7 +112,8 @@ export async function runAgent(o: AgentOptions): Promise<AgentResult> {
   const budget = o.historyCharBudget ?? 24000;
   const ev = o.events ?? {};
   const byName = new Map(o.tools.map((t) => [t.def.function.name, t]));
-  const defs = o.tools.map((t) => t.def);
+  const offer = o.offer && new Set(o.offer);
+  const offered = () => o.tools.filter((t) => !offer || offer.has(t.def.function.name)).map((t) => t.def);
   let mode = o.mode;
   let finalText = '';
   const guard = o.claimGuard;
@@ -140,6 +143,7 @@ export async function runAgent(o: AgentOptions): Promise<AgentResult> {
 
   const runTool = async (name: string, args: Record<string, any> | null): Promise<string> => {
     const tool = byName.get(name);
+    if (tool) offer?.add(name); // described from now on, so a wrong guess at its arguments can be corrected
     ev.onToolStart?.(name, args ?? {});
     let result: string;
     let isError = false;
@@ -167,6 +171,7 @@ export async function runAgent(o: AgentOptions): Promise<AgentResult> {
   for (let step = 1; step <= maxSteps; step++) {
     if (o.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const trimmed = trimHistory(o.history, budget);
+    const defs = offered();
     const system = mode === 'json' ? `${o.system}\n\n${toolsToPrompt(defs)}` : o.system;
     const messages: ChatMessage[] = [{ role: 'system', content: system }, ...trimmed, ...retry];
     retry = [];

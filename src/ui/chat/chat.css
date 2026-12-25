@@ -54,7 +54,8 @@ html, body { height: 100%; }
 .history-empty { padding: 10px 8px; text-align: center; }
 
 #banner { margin: 8px 14px 0; }
-#banner .notice { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#context-banner .notice { margin: 8px 14px 0; }
+#banner .notice, #context-banner .notice { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 #log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
 

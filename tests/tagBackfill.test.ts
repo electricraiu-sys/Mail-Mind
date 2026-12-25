@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getTagBackfillState, oldestMonth, runTagBackfillStep, TAG_BATCH } from '../src/core/tagBackfill';
+import { getTagBackfillState, newTagQueue, oldestMonth, runTagBackfillStep, TAG_BATCH } from '../src/core/tagBackfill';
 import { autoTagNew, TAG_KEYS, TAGS } from '../src/core/autotag';
 import { getUndoLog, undo } from '../src/core/actions';
 import { LlmError } from '../src/core/llm';
@@ -56,6 +56,42 @@ describe('tagging older mail', () => {
     expect(await runTagBackfillStep({ ...base, llm, now: later })).toBe('finished');
     expect([...api.store.values()].filter((m) => m.tags.includes('mailmind_receipt')).map((m) => m.id)).toEqual([late.id]);
     expect(requests).toHaveLength(4);
+  });
+
+  it('searches a busy month twice in total, not once per batch', async () => {
+    const api = fakeMessenger(mails(TAG_BATCH * 10, june));
+    let queries = 0;
+    const query = api.messages.query;
+    api.messages.query = async (q: any) => (queries++, query(q));
+    const { llm, requests } = scripted();
+    const queue = newTagQueue();
+    for (let i = 0; i < 10; i++) expect(await runTagBackfillStep({ ...base, llm, queue })).toBe('tagged');
+    expect(queries).toBe(1);
+    // Mail that turned up meanwhile is found by the check before moving on.
+    const late = header({ subject: 'late receipt', date: june });
+    api.store.set(late.id, late);
+    expect(await runTagBackfillStep({ ...base, llm, queue })).toBe('tagged');
+    expect(await runTagBackfillStep({ ...base, llm, queue })).toBe('advanced');
+    expect([...api.store.values()].every((m) => m.tags.includes('mailmind_receipt'))).toBe(true);
+    expect(requests).toHaveLength(11);
+    expect(queries).toBe(3);
+  });
+
+  it('leaves out queued emails that were tagged, trashed or deleted meanwhile, and re-asks an interrupted batch', async () => {
+    const api = fakeMessenger(mails(20, june));
+    const ids = [...api.store.keys()];
+    const queue = newTagQueue();
+    const { llm, requests } = scripted();
+    await runTagBackfillStep({ ...base, llm, queue, batchSize: 4 });
+    api.store.get(ids[4])!.tags = ['mailmind_fyi'];
+    api.store.get(ids[5])!.folder = TRASH;
+    api.store.delete(ids[6]);
+    const down = { completeJson: async () => { throw new LlmError('down'); } } as any;
+    await expect(runTagBackfillStep({ ...base, llm: down, queue, batchSize: 4 })).rejects.toThrow('down');
+    await runTagBackfillStep({ ...base, llm, queue, batchSize: 4 });
+    expect(JSON.parse(requests[1])).toHaveLength(4);
+    const tagged = ids.filter((id) => api.store.get(id)?.tags.includes('mailmind_receipt'));
+    expect(tagged).toEqual([...ids.slice(0, 4), ...ids.slice(7, 11)]);
   });
 
   it('asks one by one about emails the batch reply left out', async () => {

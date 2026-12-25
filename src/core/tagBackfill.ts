@@ -44,6 +44,20 @@ export interface TagBackfillState {
   stuck?: { id: string; tries: number };
 }
 
+/**
+ * The untagged emails of one month, kept in memory between steps: searching a month makes Thunderbird walk the
+ * whole mailbox, so doing that for every batch would take longer than the tagging itself.
+ */
+export interface TagQueue {
+  /** The pass and month `items` belong to. */
+  key: string;
+  at: number;
+  /** Newest first. */
+  items: MessageHeader[];
+}
+export const newTagQueue = (): TagQueue => ({ key: '', at: 0, items: [] });
+const QUEUE_MS = 30 * 60_000;
+
 export type TagStepOutcome = 'tagged' | 'advanced' | 'finished' | 'idle';
 
 export async function getTagBackfillState(): Promise<TagBackfillState | null> {
@@ -74,6 +88,23 @@ function newPass(back: number, oldest: string, now: number, prev: TagBackfillSta
   return { month: monthOf(new Date(now)), oldest, back, emptyMonths: 0, checked: prev?.checked ?? {}, tagged: prev?.tagged ?? 0, startedAt: now };
 }
 
+/**
+ * The next emails to ask about, looked up again because they may have been tagged, moved or deleted since the
+ * search. They stay in the queue until they're answered, so an interrupted batch is simply asked again.
+ */
+async function takeBatch(queue: TagQueue, todo: (h: MessageHeader) => boolean, size: number): Promise<MessageHeader[]> {
+  const batch: MessageHeader[] = [];
+  queue.items = queue.items.filter(todo);
+  let i = 0;
+  while (batch.length < size && i < queue.items.length) {
+    const part = queue.items.slice(i, i + size - batch.length);
+    i += part.length;
+    batch.push(...(await getHeaders(part.map((h) => h.id))).filter(todo));
+  }
+  queue.items = [...batch, ...queue.items.slice(i)];
+  return batch;
+}
+
 const idOf = (h: MessageHeader) => h.headerMessageId || `#${h.id}`;
 
 /** True for errors about this request (bad input, model crash) rather than an unreachable or misconfigured server. */
@@ -94,6 +125,10 @@ export async function runTagBackfillStep(deps: {
   back: number;
   signal?: AbortSignal;
   now?: number;
+  /** Pass the same one to every step so a month is searched once, not once per batch. */
+  queue?: TagQueue;
+  /** Emails per request (default TAG_BATCH). */
+  batchSize?: number;
 }): Promise<TagStepOutcome> {
   const { llm, defs, back, signal } = deps;
   if (!back || !defs.length) return 'idle';
@@ -107,19 +142,30 @@ export async function runTagBackfillStep(deps: {
   const s = state;
   const save = () => messenger.storage.local.set({ [TAG_BACKFILL_KEY]: s });
 
-  const stats = { scanned: 0, complete: true };
-  const found = await collectMessages(
-    { fromDate: s.month, toDate: s.month },
-    { signal, stats, deadline: Date.now() + QUERY_MS, filter: (h) => !h.junk && !hasUse(h.folder, ...NON_MAIL_FOLDERS, 'trash', 'junk') },
-  );
-  const mine = new Set(await getMyAddresses());
   const skipTags = new Set([...deps.allKeys, ...defs.map((t) => t.key)]);
   const isTagged = (h: MessageHeader) => (h.tags ?? []).some((t) => skipTags.has(t));
   const checked = new Set(s.checked[s.month] ?? []);
-  const batch = (await collapseGmailCopies(found))
-    .filter((h) => !isTagged(h) && !checked.has(idOf(h)) && !mine.has(parseAddress(h.author).address))
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-    .slice(0, TAG_BATCH);
+  const wanted = (h: MessageHeader) => !h.junk && !hasUse(h.folder, ...NON_MAIL_FOLDERS, 'trash', 'junk');
+  const todo = (h: MessageHeader) => wanted(h) && !isTagged(h) && !checked.has(idOf(h));
+  const size = deps.batchSize ?? TAG_BATCH;
+
+  const queue = deps.queue ?? newTagQueue();
+  const key = `${s.startedAt}/${s.month}`;
+  if (queue.key !== key || Date.now() - queue.at > QUEUE_MS) Object.assign(queue, { key, at: Date.now(), items: [] });
+  let batch = await takeBatch(queue, todo, size);
+  const stats = { scanned: 0, complete: true };
+  let hadMail = false;
+  if (!batch.length) {
+    // Also when a queue has just run out: mail that arrived or was moved meanwhile isn't in it.
+    const found = await collectMessages({ fromDate: s.month, toDate: s.month }, { signal, stats, deadline: Date.now() + QUERY_MS, filter: wanted });
+    hadMail = found.length > 0;
+    const mine = new Set(await getMyAddresses());
+    queue.items = (await collapseGmailCopies(found))
+      .filter((h) => todo(h) && !mine.has(parseAddress(h.author).address))
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    queue.at = Date.now();
+    batch = await takeBatch(queue, todo, size);
+  }
 
   if (!batch.length) {
     // A search that timed out says nothing about the rest of the month: try it again before moving on.
@@ -127,7 +173,7 @@ export async function runTagBackfillStep(deps: {
       await save();
       return 'idle';
     }
-    s.emptyMonths = found.length || !stats.complete ? 0 : s.emptyMonths + 1;
+    s.emptyMonths = hadMail || !stats.complete ? 0 : s.emptyMonths + 1;
     s.timeouts = 0;
     if (s.month <= s.oldest || s.emptyMonths >= EMPTY_MONTHS_TO_FINISH) s.finishedAt = now;
     else s.month = previousMonth(s.month);

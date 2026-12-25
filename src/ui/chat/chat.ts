@@ -3,6 +3,7 @@ import { el, $, progressBar } from '../dom';
 import { getSettings, saveSettings, effectiveToolMode, isLocalUrl, originPattern, type Settings } from '../../core/settings';
 import { LlmClient, describeLlmError, type ChatMessage } from '../../core/llm';
 import { runAgent } from '../../core/agent';
+import { contextWarning, getContextInfo, planContext, refreshContextInfo } from '../../core/contextSize';
 import { createTools, type ToolUi } from '../../core/tools';
 import { chatSystemPrompt, CARD_CLAIM_GUARD } from '../../core/prompts';
 import { getAccountNames, getMyAddresses, getHeaders, headerLine } from '../../core/mail';
@@ -22,6 +23,7 @@ const log = $('#log');
 const input = $('#input') as HTMLTextAreaElement;
 const sendBtn = $('#btn-send') as HTMLButtonElement;
 const banner = $('#banner');
+const contextBox = $('#context-banner');
 const empty = $('#empty');
 const attachedBox = $('#attached');
 const app = $('#app');
@@ -246,6 +248,20 @@ async function checkConnection() {
   }
 }
 
+/** Warns when the model's context is too small. Checked again after each answer: Ollama only knows once the model is loaded. */
+async function checkContext() {
+  const info = await refreshContextInfo(settings).catch(() => null);
+  const text = contextWarning(info);
+  const hidden = (await messenger.storage.local.get('contextWarningHidden'))?.contextWarningHidden;
+  if (!info || !text || hidden === info.tokens) return contextBox.replaceChildren();
+  const hide = el('button', { class: 'small', title: 'Hide until the size changes' }, 'Hide');
+  hide.addEventListener('click', async () => {
+    contextBox.replaceChildren();
+    await messenger.storage.local.set({ contextWarningHidden: info.tokens });
+  });
+  contextBox.replaceChildren(el('div', { class: 'notice' }, el('span', null, `⚠ ${text}`), hide));
+}
+
 function settingsButton() {
   const b = el('button', { class: 'small' }, 'Settings');
   b.addEventListener('click', () => messenger.runtime.openOptionsPage());
@@ -352,14 +368,19 @@ async function send(text: string) {
       semanticSearch: !!settings.embeddingModel,
     });
     toLog(typing);
+    const tools = createTools({ llm, settings, ui });
+    const context = await getContextInfo(settings).catch(() => null);
+    const plan = planContext({ tokens: context?.tokens, systemChars: system.length, tools, history: own, historyCharBudget: settings.historyCharBudget });
     const result = await runAgent({
       llm,
       system,
       history: own,
-      tools: createTools({ llm, settings, ui }),
+      tools,
+      offer: plan.offer,
       mode: effectiveToolMode(settings),
       maxSteps: settings.maxToolSteps,
-      historyCharBudget: settings.historyCharBudget,
+      historyCharBudget: plan.historyCharBudget,
+      maxToolResultChars: plan.maxToolResultChars,
       signal: task.controller.signal,
       claimGuard: CARD_CLAIM_GUARD,
       events: {
@@ -427,6 +448,7 @@ async function send(text: string) {
     if (conv === current) await setCurrentId(conv.id);
     if (!historyPanel.classList.contains('hidden')) renderHistoryList();
     if (!tasks.size) input.focus();
+    void checkContext();
   }
 }
 
@@ -624,7 +646,10 @@ messenger.storage.onChanged.addListener((changes: any, area: string) => {
   if (changes.settings) getSettings().then((s) => {
     const changed = s.baseUrl !== settings.baseUrl || s.model !== settings.model;
     settings = s;
-    if (changed) checkConnection();
+    if (changed) {
+      checkConnection();
+      void checkContext();
+    }
   });
 });
 
@@ -638,6 +663,7 @@ messenger.storage.onChanged.addListener((changes: any, area: string) => {
     renderConversation(saved);
   }
   checkConnection();
+  void checkContext();
   consumePendingContext();
   showPendingSuggestions();
   input.focus();
