@@ -1,5 +1,5 @@
 import { el, $ } from '../dom';
-import { getSettings, saveSettings, isLocalUrl, originPattern, type Settings } from '../../core/settings';
+import { apiBase, getSettings, saveSettings, isLocalUrl, originPattern, type Settings } from '../../core/settings';
 import { LlmClient, describeLlmError } from '../../core/llm';
 import { contextWarning, getContextInfo, RECOMMENDED_CONTEXT, refreshContextInfo, type ContextInfo } from '../../core/contextSize';
 import { getRules, updateRule, deleteRule, RULE_ERROR_KEY } from '../../core/rules';
@@ -245,7 +245,8 @@ function showContext(info: ContextInfo | null) {
 
 $('#btn-test').addEventListener('click', async () => {
   const r = $('#test-result');
-  const url = input('baseUrl').value.trim();
+  const url = apiBase(input('baseUrl').value);
+  input('baseUrl').value = url;
   r.className = 'small muted';
   r.textContent = 'Connecting…';
   if (!(await ensurePermission(url))) {
@@ -265,7 +266,9 @@ $('#btn-test').addEventListener('click', async () => {
       r.textContent += ' Testing the chat model…';
       llm.config.model = input('model').value.trim();
       const reply = await llm.complete('Reply with the single word: ready', 'Are you ready?');
-      r.textContent = `✓ Connected — ${models.length} models. “${llm.config.model}” replied: ${reply.trim().slice(0, 40)}`;
+      if (!reply.trim()) throw new Error(`Connected, but “${llm.config.model}” gave an empty reply. Check that the model is loaded and its name matches the server's.`);
+      if (models.length && !models.includes(llm.config.model)) throw new Error(`Connected, but the server has no model called “${llm.config.model}”. Pick one from the list under Chat model.`);
+      r.textContent = `✓ Connected — ${models.length} model${models.length === 1 ? '' : 's'}. “${llm.config.model}” replied: ${reply.trim().slice(0, 40)}`;
     }
     showContext(await refreshContextInfo(await save()));
   } catch (e) {

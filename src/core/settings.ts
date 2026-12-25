@@ -68,8 +68,15 @@ export async function getSettings(): Promise<Settings> {
   return { ...DEFAULT_SETTINGS, ...(stored?.settings ?? {}) };
 }
 
+/** The address API paths are added to. "http://127.0.0.1:1234", as LM Studio shows it, needs "/v1" added; any other path is kept. */
+export function apiBase(url: string): string {
+  const u = url.trim().replace(/\/+$/, '');
+  return /^https?:\/\/[^/?#]+$/i.test(u) ? `${u}/v1` : u;
+}
+
 export async function saveSettings(patch: Partial<Settings>): Promise<Settings> {
   const next = { ...(await getSettings()), ...patch };
+  next.baseUrl = apiBase(next.baseUrl);
   await messenger.storage.local.set({ settings: next });
   return next;
 }

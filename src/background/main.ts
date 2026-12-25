@@ -7,6 +7,7 @@ import { parseAddress } from '../core/text';
 import { forgetSenders, scoreNewMail } from '../core/junkScores';
 import { clearMonthCache, newMonthCache, runBackfillStep, runDiscoveryStep } from '../core/backfill';
 import { noteTagError, runTagBackfillStep, newTagQueue, TAG_BATCH } from '../core/tagBackfill';
+import { repairUnansweredScans } from '../core/repair';
 import { refreshContextInfo, SMALL_CONTEXT } from '../core/contextSize';
 import { groupBySender, scoreGroups } from '../core/triage';
 import { placeSenders } from '../core/smartCategories';
@@ -201,6 +202,7 @@ const BACKFILL_ALARM = 'mailmind-junk-backfill';
 /** The sender scan and tagging of older mail take turns of this length. */
 const TURN_MS = 50_000;
 const tagQueue = newTagQueue();
+const repaired = repairUnansweredScans().catch((e) => console.warn('MailMind: repair failed', e));
 const scanCache = newMonthCache();
 let backfill: AbortController | null = null;
 
@@ -221,6 +223,7 @@ async function scheduleBackfill(s?: Settings): Promise<void> {
 
 /** Works until nothing is left to do, something else needs the AI, or a step fails; the next tick then carries on. */
 async function runBackfill(): Promise<void> {
+  await repaired;
   if (backfill) return;
   const controller = (backfill = new AbortController());
   try {

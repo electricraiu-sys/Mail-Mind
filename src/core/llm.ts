@@ -1,3 +1,4 @@
+import { apiBase } from './settings';
 import { extractJson } from './jsonTools';
 
 export interface ToolCall {
@@ -86,6 +87,16 @@ export class LlmTimeoutError extends LlmError {
   }
 }
 
+/** Status 200 on an LlmError: the server replied, but not with an answer (e.g. LM Studio's "Unexpected endpoint"). */
+function noAnswer(json: any): LlmError {
+  return new LlmError(errorText(json) || 'the reply had no answer in it', 200);
+}
+
+function errorText(json: any): string {
+  const e = json?.error;
+  return !e ? '' : typeof e === 'string' ? e : String(e.message ?? JSON.stringify(e));
+}
+
 /** True when the server is unreachable or hung, so asking about the next email would fail the same way. */
 export function isServerDown(err: unknown): boolean {
   return err instanceof LlmError && err.status === undefined;
@@ -110,6 +121,9 @@ export function describeLlmError(err: unknown, baseUrl: string): string {
     if (err.status === 403) {
       return `The AI server at ${baseUrl} refused the request (403). If you use Ollama, set the environment variable OLLAMA_ORIGINS=moz-extension://* and restart Ollama. For LM Studio, enable CORS in the server settings.`;
     }
+    if (err.status === 200) {
+      return `The AI server at ${baseUrl} replied, but not with an answer: ${err.message.slice(0, 300)}. Check the server address (it should usually end in /v1) and the model name.`;
+    }
     if (err.status === 404) {
       return `The AI server returned 404. Check the base URL (it should usually end in /v1) and that the model name exists. Details: ${err.body?.slice(0, 300) ?? ''}`;
     }
@@ -128,7 +142,7 @@ export class LlmClient {
   constructor(public config: LlmConfig, private fetchImpl: typeof fetch = (...a) => fetch(...a)) {}
 
   private url(path: string): string {
-    return this.config.baseUrl.replace(/\/+$/, '') + path;
+    return apiBase(this.config.baseUrl) + path;
   }
 
   private headers(): Record<string, string> {
@@ -154,8 +168,9 @@ export class LlmClient {
 
   async listModels(): Promise<string[]> {
     const json = await this.withIdleTimeout(undefined, async (signal) => (await this.request('/models', { method: 'GET', signal })).json(), LIST_TIMEOUT_MS);
-    const data: any[] = json?.data ?? json?.models ?? [];
-    return data.map((m) => m.id ?? m.name).filter(Boolean).sort();
+    const data = json?.data ?? json?.models;
+    if (!Array.isArray(data)) throw noAnswer(json);
+    return data.map((m: any) => m.id ?? m.name).filter(Boolean).sort();
   }
 
   async chat(messages: ChatMessage[], opts: ChatOptions = {}): Promise<ChatResult> {
@@ -219,7 +234,8 @@ export class LlmClient {
     const type = res.headers.get('content-type') ?? '';
     if (!res.body || type.includes('application/json')) {
       const json = await res.json();
-      const choice = json?.choices?.[0] ?? {};
+      const choice = json?.choices?.[0];
+      if (!choice) throw noAnswer(json);
       const msg = choice.message ?? {};
       const content = msg.content ?? '';
       if (content) opts.onDelta?.(content);
@@ -304,6 +320,7 @@ export async function readStream(body: ReadableStream<Uint8Array>, onDelta?: (t:
   let buffer = '';
   let content = '';
   let finishReason: string | undefined;
+  let answered = false;
   const calls: { id?: string; name: string; args: string }[] = [];
 
   const handle = (line: string) => {
@@ -317,7 +334,10 @@ export async function readStream(body: ReadableStream<Uint8Array>, onDelta?: (t:
     } catch {
       return;
     }
+    // The server accepted the request and then failed on it (prompt too long, model crashed).
+    if (json?.error) throw new LlmError(errorText(json), 500, errorText(json));
     const choice = json?.choices?.[0];
+    if (choice) answered = true;
     if (choice?.finish_reason) finishReason = choice.finish_reason;
     const delta = choice?.delta ?? choice?.message ?? {};
     if (typeof delta.content === 'string' && delta.content) {
@@ -351,6 +371,7 @@ export async function readStream(body: ReadableStream<Uint8Array>, onDelta?: (t:
     }
   }
   if (buffer) handle(buffer);
+  if (!answered) throw noAnswer(null);
 
   return {
     content,
