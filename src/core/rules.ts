@@ -5,6 +5,7 @@ import { collectMessages, getRawHeaders, getBodyText, type SearchCriteria } from
 import { executeAction } from './actions';
 import { isServerDown, type LlmClient } from './llm';
 import { getKeptSenders } from './feedback';
+import { importanceOf } from './triage';
 
 /**
  * Add-on managed filter rules. Thunderbird has no WebExtension API for its native
@@ -119,6 +120,19 @@ export async function aiCategoryOf(llm: LlmClient, h: MessageHeader, snippet: st
   return VERDICTS.includes(c) ? c : undefined;
 }
 
+/** Categories an AI rule may use to clear out clutter; choosing any other (e.g. "order") is a deliberate choice about that mail. */
+const CLUTTER: Verdict[] = ['junk', 'promo', 'newsletter', 'social', 'notification'];
+
+/**
+ * An "if the AI says it's junk, trash it" rule runs with nobody watching, and the AI can be wrong or misled by
+ * the email itself. So it never touches mail that looks like an order, bill or account mail, or that is flagged.
+ */
+export function heldBack(rule: Rule, h: MessageHeader): boolean {
+  const category = rule.match.aiCategory;
+  if (!category || !CLUTTER.includes(category) || !['delete', 'mark_junk'].includes(rule.action.kind)) return false;
+  return !!h.flagged || !!importanceOf(h.subject, h.date).kind;
+}
+
 export async function extrasFor(rule: Rule, h: MessageHeader, llm: LlmClient | null, cache: Map<number, MatchExtras>): Promise<MatchExtras> {
   const ex = cache.get(h.id) ?? {};
   if (rule.match.hasListUnsubscribe && ex.hasListUnsubscribe === undefined) {
@@ -142,6 +156,8 @@ export interface RulesOutcome {
   applied: Map<number, Rule>;
   /** Emails whose next possible rule needs the AI (only with `deferAi`); pass them to applyRules again. */
   deferred: MessageHeader[];
+  /** Why the AI couldn't be asked, if it couldn't: emails were then not checked against AI rules. */
+  aiError?: unknown;
 }
 
 /**
@@ -157,6 +173,7 @@ export async function applyRules(headers: MessageHeader[], llm: LlmClient | null
   const plan = new Map<string, number[]>();
   for (const h of headers) {
     for (const rule of rules) {
+      if (heldBack(rule, h)) continue;
       let ok = cheapMatch(rule, h);
       if (ok === 'needs-extras') {
         try {
@@ -171,6 +188,7 @@ export async function applyRules(headers: MessageHeader[], llm: LlmClient | null
           } else ok = fullMatch(rule, h, await extrasFor(rule, h, ai, cache));
         } catch (e) {
           ok = false;
+          if (rule.match.aiCategory) out.aiError = e;
           if (isServerDown(e)) {
             console.warn('MailMind: AI rules skipped, the AI server is not answering', e);
             ai = null; // don't wait for it again for every other email
@@ -220,6 +238,14 @@ export async function afterRules(headers: MessageHeader[], applied: Map<number, 
     }
   }
   return out;
+}
+
+export const RULE_ERROR_KEY = 'ruleError';
+
+/** Remembers why AI rules last failed (null = they work again) so Settings can show it. */
+export async function noteRuleError(text: string | null): Promise<void> {
+  if (text) await messenger.storage.local.set({ [RULE_ERROR_KEY]: text });
+  else await messenger.storage.local.remove(RULE_ERROR_KEY);
 }
 
 /** Finds existing messages a rule would match (cheap conditions only, plus header checks for the first few). */

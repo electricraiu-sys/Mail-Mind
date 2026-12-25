@@ -45,13 +45,13 @@ export interface JsonOptions extends ChatOptions {
 export const TOKENS_PER_JSON_ITEM = 200;
 /** Fixed headroom on top of the per-item budget (brackets, a stray preamble). */
 export const JSON_TOKEN_HEADROOM = 200;
-/** Cap for JSON replies whose size isn't tied to an item count. */
-export const DEFAULT_JSON_MAX_TOKENS = 1000;
+/** Smallest cap for a JSON reply: models that think first spend most of it on reasoning, and a cut-off reply is thrown away. */
+export const MIN_JSON_MAX_TOKENS = 4000;
 
 export function jsonMaxTokens(opts: JsonOptions): number {
   if (opts.maxTokens) return opts.maxTokens;
-  if (opts.items && opts.items > 0) return opts.items * TOKENS_PER_JSON_ITEM + JSON_TOKEN_HEADROOM;
-  return DEFAULT_JSON_MAX_TOKENS;
+  if (opts.items && opts.items > 0) return Math.max(MIN_JSON_MAX_TOKENS, opts.items * TOKENS_PER_JSON_ITEM + JSON_TOKEN_HEADROOM);
+  return MIN_JSON_MAX_TOKENS;
 }
 
 export interface LlmConfig {
@@ -93,6 +93,9 @@ export function isServerDown(err: unknown): boolean {
 
 /** Silence allowed before a request is given up. Generous: a big model can take minutes to load and read a long prompt. */
 export const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
+
+/** Listing models needs no AI work, so a server that takes longer than this is stuck. */
+const LIST_TIMEOUT_MS = 20_000;
 
 /** True when the server rejected the request because the model can't use tools. */
 export function isToolsUnsupported(err: unknown): boolean {
@@ -150,8 +153,7 @@ export class LlmClient {
   }
 
   async listModels(): Promise<string[]> {
-    const res = await this.request('/models', { method: 'GET' });
-    const json = await res.json();
+    const json = await this.withIdleTimeout(undefined, async (signal) => (await this.request('/models', { method: 'GET', signal })).json(), LIST_TIMEOUT_MS);
     const data: any[] = json?.data ?? json?.models ?? [];
     return data.map((m) => m.id ?? m.name).filter(Boolean).sort();
   }
@@ -167,8 +169,7 @@ export class LlmClient {
   }
 
   /** Runs `fn` with a signal that also fires after a silence; `alive` restarts the clock. */
-  private async withIdleTimeout<T>(outer: AbortSignal | undefined, fn: (signal: AbortSignal, alive: () => void) => Promise<T>): Promise<T> {
-    const ms = this.config.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  private async withIdleTimeout<T>(outer: AbortSignal | undefined, fn: (signal: AbortSignal, alive: () => void) => Promise<T>, ms = this.config.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS): Promise<T> {
     const controller = new AbortController();
     const stop = () => controller.abort();
     let timedOut = false;
@@ -268,12 +269,16 @@ Reply with ONLY the JSON — no explanation, no reasoning, nothing before or aft
   }
 
   async embed(model: string, inputs: string[], signal?: AbortSignal): Promise<number[][]> {
-    const res = await this.request('/embeddings', {
-      method: 'POST',
-      body: JSON.stringify({ model, input: inputs }),
-      signal,
-    });
-    const json = await res.json();
+    const report = this.config.priority !== 'background' ? llmActivity.hook : null;
+    report?.('start');
+    let json: any;
+    try {
+      json = await this.withIdleTimeout(signal, async (sig) =>
+        (await this.request('/embeddings', { method: 'POST', body: JSON.stringify({ model, input: inputs }), signal: sig })).json(),
+      );
+    } finally {
+      report?.('end');
+    }
     const data: any[] = json?.data ?? [];
     return data.sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map((d) => d.embedding as number[]);
   }

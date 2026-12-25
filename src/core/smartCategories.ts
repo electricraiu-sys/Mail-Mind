@@ -246,7 +246,7 @@ export async function discoverCategories(llm: LlmClient, groups: SenderGroup[], 
 
   const payload = candidates.map((g, i) => ({ i, sender: g.address, name: g.name, sampleSubjects: g.subjects.slice(0, 3) }));
   const existing = [...categories.map((c) => c.name), ...suggestions.map((s) => s.name)];
-  const result = await llm.completeJson<any[]>(DISCOVER_SYSTEM(existing), JSON.stringify(payload), { signal: opts.signal, items: 6, maxTokens: 1500 });
+  const result = await llm.completeJson<any[]>(DISCOVER_SYSTEM(existing), JSON.stringify(payload), { signal: opts.signal, items: 6 });
   const arr = Array.isArray(result) ? result : Array.isArray((result as any)?.categories) ? (result as any).categories : [];
 
   const taken = [...existing, ...dismissed, ...BUILT_IN_NAMES];

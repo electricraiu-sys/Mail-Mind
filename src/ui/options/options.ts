@@ -2,7 +2,7 @@ import { el, $ } from '../dom';
 import { getSettings, saveSettings, isLocalUrl, originPattern, type Settings } from '../../core/settings';
 import { LlmClient, describeLlmError } from '../../core/llm';
 import { contextWarning, getContextInfo, RECOMMENDED_CONTEXT, refreshContextInfo, type ContextInfo } from '../../core/contextSize';
-import { getRules, updateRule, deleteRule } from '../../core/rules';
+import { getRules, updateRule, deleteRule, RULE_ERROR_KEY } from '../../core/rules';
 import { getUndoLog, undo } from '../../core/actions';
 import { getJunkSenders, getKeptSenders, unkeepSender, unmarkJunkSender, type KeptSender } from '../../core/feedback';
 import { clearEmbeddings } from '../../core/embeddings';
@@ -220,7 +220,8 @@ $('#btn-digest-now').addEventListener('click', async () => {
   r.textContent = 'Building the briefing… (this can take a minute)';
   try {
     await save();
-    await messenger.runtime.sendMessage({ type: 'runDigest' });
+    const reply = await messenger.runtime.sendMessage({ type: 'runDigest' });
+    if (reply?.error) throw new Error(reply.error);
     r.className = 'small ok-text';
     r.textContent = '✓ Done. Click the notification, or open the chat.';
   } catch (e) {
@@ -283,7 +284,9 @@ for (const [id, url] of Object.entries(PRESETS)) $(`#${id}`).addEventListener('c
 async function renderRules() {
   const box = $('#rules');
   const rules = await getRules();
+  const failed = (await messenger.storage.local.get(RULE_ERROR_KEY))?.[RULE_ERROR_KEY];
   box.replaceChildren();
+  if (failed && rules.some((r) => r.enabled && r.match.aiCategory)) box.append(el('p', { class: 'small err-text' }, `⚠ AI rules last failed, so some new mail wasn't checked: ${failed}`));
   if (!rules.length) return box.append(el('div', { class: 'muted small' }, 'No rules yet.'));
   for (const r of rules) {
     const toggle = el('input', { type: 'checkbox', checked: r.enabled, title: 'Enabled' }) as HTMLInputElement;
@@ -466,6 +469,7 @@ async function renderTagStatus() {
 }
 messenger.storage.onChanged.addListener((changes: any, area: string) => {
   if (area === 'local' && (changes.tagBackfill || changes.tagError || changes.settings)) renderTagStatus();
+  if (area === 'local' && changes[RULE_ERROR_KEY]) renderRules();
   if (area === 'local' && (changes.junkScores || changes.junkBackfill)) renderJunkStatus();
   if (area === 'local' && (changes.smartCategories || changes.smartSuggestions)) renderSmart();
 });

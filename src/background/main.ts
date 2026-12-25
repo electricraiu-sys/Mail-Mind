@@ -1,7 +1,7 @@
 import '../core/aiActivity'; // report this script's AI use so the background junk scan gives way
 import { getSettings, type Settings } from '../core/settings';
 import { LlmClient, describeLlmError } from '../core/llm';
-import { afterRules, applyRules } from '../core/rules';
+import { afterRules, applyRules, noteRuleError } from '../core/rules';
 import { getMyAddresses, getSentRecipients, hasUse, NON_MAIL_FOLDERS } from '../core/mail';
 import { parseAddress } from '../core/text';
 import { forgetSenders, scoreNewMail } from '../core/junkScores';
@@ -38,6 +38,12 @@ async function ensureSpace(): Promise<void> {
 }
 
 async function openChat(): Promise<void> {
+  // A popped-out chat is the one the user is working in.
+  const popout = (await messenger.tabs.query({}).catch(() => [])).find((t: any) => t.url === messenger.runtime.getURL(`${CHAT_URL}?popout`));
+  if (popout) {
+    await messenger.windows.update(popout.windowId, { focused: true });
+    return;
+  }
   if (spaceId === undefined) await ensureSpace();
   try {
     if (spaceId !== undefined) {
@@ -148,7 +154,12 @@ messenger.messages.onNewMailReceived.addListener(async (folder: any, messageList
         await noteTagError(describeLlmError(e, s.baseUrl));
       }
     }
-    const n = first.count + (llm && first.deferred.length ? (await applyRules(first.deferred, llm)).count : 0);
+    let n = first.count;
+    if (llm && first.deferred.length) {
+      const second = await applyRules(first.deferred, llm);
+      n += second.count;
+      await noteRuleError(second.aiError ? describeLlmError(second.aiError, s.baseUrl) : null);
+    }
     if (n) console.info(`MailMind rules handled ${n} new message(s)`);
     // Last, and only if nothing else wants the AI: senders missed here get scored by the background scan or the next clean-up.
     if (s.junkScoreNewMail && llm && !isAiBusy(await getAiActivity())) {
@@ -187,8 +198,8 @@ async function sentRecipients(): Promise<Set<string>> {
 
 // ---------- Background work on older mail: junk scores, smart categories, tags ----------
 const BACKFILL_ALARM = 'mailmind-junk-backfill';
-/** Older mail is tagged for this long before the sender scan gets another turn. */
-const TAG_BUDGET_MS = 50_000;
+/** The sender scan and tagging of older mail take turns of this length. */
+const TURN_MS = 50_000;
 const tagQueue = newTagQueue();
 const scanCache = newMonthCache();
 let backfill: AbortController | null = null;
@@ -208,7 +219,7 @@ async function scheduleBackfill(s?: Settings): Promise<void> {
   }
 }
 
-/** Works until nothing is left to tag, something else needs the AI, or a step fails; the next tick then carries on. */
+/** Works until nothing is left to do, something else needs the AI, or a step fails; the next tick then carries on. */
 async function runBackfill(): Promise<void> {
   if (backfill) return;
   const controller = (backfill = new AbortController());
@@ -219,31 +230,33 @@ async function runBackfill(): Promise<void> {
   }
 }
 
-/** One turn each for the sender scan and tagging. Returns true if there is more to tag. */
+/** One turn each for the sender scan and tagging. Returns true if there is more to do. */
 async function backfillRound(controller: AbortController): Promise<boolean> {
   const s = await getSettings();
   if (!wantsBackfill(s) || isAiBusy(await getAiActivity())) return false;
   const llm = new LlmClient({ baseUrl: s.baseUrl, apiKey: s.apiKey, model: s.model, temperature: 0, priority: 'background' });
+  let more = false;
   try {
-    if (s.junkBackfill || s.smartCategories) await scanSenders(s, llm, controller.signal);
+    if (s.junkBackfill || s.smartCategories) more = await scanSenders(s, llm, controller.signal);
   } catch (e) {
     if (!isAbort(e)) console.warn('MailMind: background junk scan failed', e);
   }
   try {
-    if (s.autoTagBackMonths && !controller.signal.aborted) return await tagOlderMail(s, llm, controller.signal);
+    if (s.autoTagBackMonths && !controller.signal.aborted) more = (await tagOlderMail(s, llm, controller.signal)) || more;
   } catch (e) {
     if (!isAbort(e)) {
       console.warn('MailMind: tagging older mail failed', e);
       await noteTagError(describeLlmError(e, s.baseUrl)).catch(() => {});
     }
+    return false; // try again on the next tick, not straight away
   }
-  return false;
+  return more;
 }
 
 const isAbort = (e: unknown) => e instanceof DOMException && e.name === 'AbortError';
 
 async function tagOlderMail(s: Settings, llm: LlmClient, signal: AbortSignal): Promise<boolean> {
-  const until = Date.now() + TAG_BUDGET_MS;
+  const until = Date.now() + TURN_MS;
   const allKeys = allTags(s).map((t) => t.key);
   const context = await refreshContextInfo(s);
   // A small context has no room for a full batch and the model's reasoning about it.
@@ -256,12 +269,12 @@ async function tagOlderMail(s: Settings, llm: LlmClient, signal: AbortSignal): P
   return true;
 }
 
-async function scanSenders(s: Settings, llm: LlmClient, signal: AbortSignal): Promise<void> {
+async function scanSenders(s: Settings, llm: LlmClient, signal: AbortSignal): Promise<boolean> {
+  const until = Date.now() + TURN_MS;
   const sentTo = await sentRecipients();
-  // A few quick steps per tick (months with nothing left to score are cheap); at most one AI request.
-  // Weekly: look for new smart-category ideas. That's this tick's one AI request when it runs.
-  if (s.smartCategories && (await runDiscoveryStep({ llm, signal })) !== null) return;
-  for (let i = 0; i < 6 && !signal.aborted; i++) {
+  // Weekly: look for new smart-category ideas.
+  if (s.smartCategories) await runDiscoveryStep({ llm, signal });
+  while (Date.now() < until && !signal.aborted) {
     const outcome = await runBackfillStep({
       llm,
       sentTo,
@@ -270,8 +283,9 @@ async function scanSenders(s: Settings, llm: LlmClient, signal: AbortSignal): Pr
       placeCategories: s.smartCategories,
       cache: scanCache,
     });
-    if (outcome !== 'advanced') break;
+    if (outcome === 'idle' || outcome === 'finished') return false;
   }
+  return true;
 }
 
 // ---------- Missing-attachment check before send ----------
@@ -311,7 +325,7 @@ messenger.runtime.onMessage.addListener((msg: any) => {
   }
   if (msg?.type === 'openChat') return openChat().then(() => ({ ok: true }));
   if (msg?.type === 'suggestTags') return suggestTagsForOptions().catch((e: Error) => ({ error: e.message }));
-  if (msg?.type === 'runDigest') return runDigest().then(() => ({ ok: true }));
+  if (msg?.type === 'runDigest') return runDigest().then((error) => ({ error }));
   return undefined;
 });
 
@@ -336,8 +350,9 @@ async function scheduleDigest(): Promise<void> {
   messenger.alarms.create(DIGEST_ALARM, { when: nextOccurrence(s.digestTime).getTime() });
 }
 
-async function runDigest(): Promise<void> {
-  if (digestRunning) return;
+/** Returns what went wrong, or null. */
+async function runDigest(): Promise<string | null> {
+  if (digestRunning) return 'A briefing is already being built.';
   digestRunning = true;
   try {
     const s = await getSettings();
@@ -353,8 +368,10 @@ async function runDigest(): Promise<void> {
       title: 'MailMind briefing',
       message: `${digestNotificationText(digest)}. Click to open.`,
     });
+    return digest.aiError ? `The briefing was built without some AI parts: ${digest.aiError}` : null;
   } catch (e) {
     console.warn('MailMind: digest failed', e);
+    return `The briefing failed: ${e instanceof Error ? e.message : String(e)}`;
   } finally {
     digestRunning = false;
   }

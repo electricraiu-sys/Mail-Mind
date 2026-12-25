@@ -956,6 +956,9 @@ export function ruleCard(draft: RuleDraft, matchingNow: number[], deps: CardDeps
     `Proposed rule · ${draft.name}`,
     el('div', null, describeRule(draft)),
     el('div', { class: 'small muted' }, `${matchingNow.length} existing emails match the sender/subject conditions${needsExtras ? ' (mailing-list / AI checks only run on new mail)' : ''}.`),
+    draft.match.aiCategory && ['delete', 'mark_junk'].includes(draft.action.kind)
+      ? el('div', { class: 'small muted' }, 'The AI decides which new emails this applies to, without asking you each time. Flagged emails and ones that look like orders, bills or account mail are left alone when the rule is about junk or other clutter.')
+      : null,
     el('div', { class: 'card-actions row' }, create, matchingNow.length && !needsExtras ? createApply : null, cancel),
     status.node,
   );

@@ -16,7 +16,7 @@ import type { Digest } from '../../core/digest';
 import { settleBlock, mergeBlock } from '../../core/turns';
 import {
   newConversation, loadConversation, saveConversation, listConversations, deleteConversation,
-  getCurrentId, setCurrentId, visibleMessages, visibleUserText, type Conversation,
+  getCurrentId, setCurrentId, visibleMessages, visibleUserText, trimMessages, type Conversation,
 } from '../../core/conversations';
 
 const log = $('#log');
@@ -34,6 +34,7 @@ const historyPanel = $('#history');
 const historyList = $('#history-list');
 const historyFilter = $('#history-filter') as HTMLInputElement;
 
+const isPopout = new URLSearchParams(location.search).has('popout');
 let settings: Settings;
 /** The conversation on screen. Requests keep a reference to theirs, so they save to the right one even after switching. */
 let current: Conversation = newConversation();
@@ -73,6 +74,11 @@ const TOOL_LABELS: Record<string, string> = {
   find_subscriptions: 'Finding newsletters and mailing lists',
   suggest_tags: 'Tagging emails',
   daily_digest: 'Building your briefing',
+  suggest_smart_categories: 'Looking for topics in your mail',
+  list_smart_categories: 'Checking your categories',
+  find_in_smart_category: 'Finding emails in that category',
+  set_sender_category: 'Updating a category',
+  sort_into_smart_categories: 'Sorting senders into categories',
 };
 
 const SUGGESTIONS = [
@@ -453,6 +459,22 @@ async function send(text: string) {
 }
 
 /** Shows a saved conversation's questions and answers in the log. */
+/** The same conversation is open in another window and got new messages: take them over so neither window overwrites the other. */
+function syncFromOtherWindow(messages: ChatMessage[]) {
+  const mine = trimMessages(current.messages);
+  if (JSON.stringify(messages) === JSON.stringify(mine)) return;
+  const key = (m: ChatMessage) => JSON.stringify(m);
+  const last = mine.length ? key(mine[mine.length - 1]) : null;
+  const at = last === null ? -1 : messages.map(key).lastIndexOf(last);
+  if (last !== null && at < 0) return; // older than what is here: our own save, or one from before it
+  current.messages = [...messages];
+  hideEmpty();
+  for (const m of visibleMessages(messages.slice(at + 1))) {
+    if (m.role === 'user') addUserBubble(visibleUserText(m.content));
+    else addAssistantBubble(m.content ?? '');
+  }
+}
+
 function renderConversation(conv: Conversation) {
   log.replaceChildren(empty);
   const visible = visibleMessages(conv.messages);
@@ -580,11 +602,20 @@ async function showPendingSuggestions(list?: CategorySuggestion[]) {
   }
 }
 
+/** Takes the waiting request, if any. Only one chat window gets it, and a popped-out one goes first. */
+async function claimPendingContext(): Promise<any> {
+  if (!isPopout) await new Promise((r) => setTimeout(r, 300));
+  return navigator.locks.request('mailmind-pending', async () => {
+    const ctx = (await messenger.storage.local.get('pendingContext'))?.pendingContext;
+    if (!ctx || Date.now() - (ctx.time ?? 0) > 5 * 60_000) return null;
+    await messenger.storage.local.remove('pendingContext');
+    return ctx;
+  });
+}
+
 async function consumePendingContext() {
-  const s = await messenger.storage.local.get('pendingContext');
-  const ctx = s?.pendingContext;
-  if (!ctx || Date.now() - (ctx.time ?? 0) > 5 * 60_000) return;
-  await messenger.storage.local.remove('pendingContext');
+  const ctx = await claimPendingContext();
+  if (!ctx) return;
   if (ctx.showDigest) {
     const d = (await messenger.storage.local.get('lastDigest'))?.lastDigest as Digest | undefined;
     if (d) showCard(digestCard(d, cardDeps));
@@ -635,13 +666,15 @@ document.addEventListener('click', (e) => {
 $('#btn-clear-actions').addEventListener('click', clearActions);
 $('#btn-settings').addEventListener('click', () => messenger.runtime.openOptionsPage());
 $('#btn-popout').addEventListener('click', async () => {
-  await messenger.windows.create({ type: 'popup', url: messenger.runtime.getURL('ui/chat/chat.html'), width: 520, height: 820 });
+  await messenger.windows.create({ type: 'popup', url: messenger.runtime.getURL('ui/chat/chat.html?popout'), width: 520, height: 820 });
 });
-if (new URLSearchParams(location.search).has('popout')) $('#btn-popout').classList.add('hidden');
+if (isPopout) $('#btn-popout').classList.add('hidden');
 
 messenger.storage.onChanged.addListener((changes: any, area: string) => {
   if (area !== 'local') return;
   if (changes.pendingContext?.newValue) consumePendingContext();
+  const other = changes[`chat:${current.id}`]?.newValue;
+  if (Array.isArray(other)) syncFromOtherWindow(other);
   if (changes.smartSuggestions?.newValue) showPendingSuggestions(changes.smartSuggestions.newValue);
   if (changes.settings) getSettings().then((s) => {
     const changed = s.baseUrl !== settings.baseUrl || s.model !== settings.model;

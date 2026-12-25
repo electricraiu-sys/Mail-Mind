@@ -30,6 +30,8 @@ export interface BackfillState {
   /** Senders in `month` the model gave no usable answer for; skipped until the scan moves on. */
   failed: string[];
   scored: number;
+  /** Searches of the current month that timed out in a row. */
+  timeouts?: number;
   startedAt: number;
   lastRunAt?: number;
   finishedAt?: number;
@@ -84,6 +86,8 @@ export function clearMonthCache(c: MonthCache): void {
   Object.assign(c, newMonthCache());
 }
 const CACHE_MS = 30 * 60_000;
+/** Move on from a month whose search keeps timing out after this many tries. */
+const MAX_TIMEOUTS = 3;
 
 export type BackfillOutcome = 'scored' | 'advanced' | 'finished' | 'idle';
 
@@ -165,6 +169,11 @@ export async function runBackfillStep(deps: {
 
   if (!todo.length) {
     clearMonthCache(cache);
+    if (!complete && (state.timeouts = (state.timeouts ?? 0) + 1) < MAX_TIMEOUTS) {
+      await saveState(state);
+      return 'idle'; // the rest of the month is still unseen: try again next time
+    }
+    state.timeouts = 0;
     // A search that timed out doesn't show the month is empty.
     advance(state, headers.length > 0 || !complete, now);
     await saveState(state);

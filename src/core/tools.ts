@@ -151,6 +151,9 @@ async function folderIdFrom(a: Record<string, any>): Promise<{ id?: string; labe
 
 const newId = () => `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
+/** Most emails one search by meaning looks at. */
+const SEMANTIC_MAX = 3000;
+
 export function createTools(deps: ToolDeps): ToolHandler[] {
   const { llm, settings, ui } = deps;
 
@@ -715,14 +718,16 @@ export function createTools(deps: ToolDeps): ToolHandler[] {
         { query: { type: 'string' }, ...dateProps, folderId: { type: 'string' }, limit: { type: 'number' } },
         ['query'],
         async (a, signal) => {
-          const candidates = await collectMessages(criteriaFrom(a), { limit: 3000, signal });
+          const stats = { scanned: 0, complete: true };
+          const candidates = await collectMessages(criteriaFrom(a), { limit: SEMANTIC_MAX, signal, stats });
           if (!candidates.length) return 'No messages in that range.';
           const hits = await semanticSearch(llm, settings.embeddingModel, String(a.query), candidates, {
             limit: Math.min(Number(a.limit) || 15, 50),
             signal,
             onProgress: (d, t) => ui.progress(`Indexing ${d}/${t}…`, d / t),
           });
-          return hits.map((h) => `${headerLine(h.header)} | relevance ${(h.score * 100).toFixed(0)}%`).join('\n');
+          const note = stats.complete ? '' : `Only ${SEMANTIC_MAX} emails were searched and there are more. Tell the user, and suggest a date range.\n`;
+          return note + hits.map((h) => `${headerLine(h.header)} | relevance ${(h.score * 100).toFixed(0)}%`).join('\n');
         },
       ),
     );

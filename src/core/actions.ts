@@ -106,10 +106,20 @@ function notifyQueue(): void {
   for (const fn of listeners) fn(s);
 }
 
+/**
+ * The queue above is per window, so this lock also keeps actions from other windows and the background script out.
+ * The browser releases it if a window closes mid-action.
+ */
+function exclusive<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = (globalThis as any).navigator?.locks;
+  return locks ? locks.request('mailmind-actions', fn) : fn();
+}
+
 function enqueue<T>(job: QueueJob, fn: () => Promise<T>): Promise<T> {
   queue.push(job);
   notifyQueue();
-  const run = tail.then(fn, fn);
+  const start = () => exclusive(fn);
+  const run = tail.then(start, start);
   tail = run
     .catch(() => undefined)
     .finally(() => {

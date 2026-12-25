@@ -19,8 +19,9 @@ function fakeServer(replies: Reply[]) {
 
 describe('jsonMaxTokens', () => {
   it('scales with item count, falls back to a fixed cap, honours explicit maxTokens', () => {
-    expect(jsonMaxTokens({ items: 10 })).toBe(2200);
-    expect(jsonMaxTokens({})).toBe(1000);
+    expect(jsonMaxTokens({ items: 30 })).toBe(6200);
+    expect(jsonMaxTokens({ items: 2 })).toBe(4000);
+    expect(jsonMaxTokens({})).toBe(4000);
     expect(jsonMaxTokens({ items: 10, maxTokens: 50 })).toBe(50);
   });
 });
@@ -29,7 +30,7 @@ describe('completeJson', () => {
   it('sends max_tokens and does not forward the items option', async () => {
     const { client, bodies } = fakeServer([{ content: '[{"i":0}]' }]);
     expect(await client.completeJson('sys', 'u', { items: 3 })).toEqual([{ i: 0 }]);
-    expect(bodies[0].max_tokens).toBe(800);
+    expect(bodies[0].max_tokens).toBe(4000);
     expect(bodies[0].items).toBeUndefined();
   });
 
