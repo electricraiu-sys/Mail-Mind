@@ -51,9 +51,8 @@ export async function getDismissed(): Promise<Record<string, number>> {
 }
 
 /** Hides an item until `until` (ms timestamp). Use Infinity to dismiss for good. */
-export async function snoozeFollowup(headerMessageId: string, until: number): Promise<void> {
+export async function snoozeFollowup(headerMessageId: string, until: number, now = Date.now()): Promise<void> {
   const map = await getDismissed();
-  const now = Date.now();
   for (const [k, v] of Object.entries(map)) if (v < now) delete map[k]; // keep the store small
   map[headerMessageId] = Number.isFinite(until) ? until : Number.MAX_SAFE_INTEGER;
   await messenger.storage.local.set({ [DISMISS_KEY]: map });

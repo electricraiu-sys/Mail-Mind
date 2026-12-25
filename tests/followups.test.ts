@@ -43,8 +43,8 @@ describe('findFollowups', () => {
 
   it('hides snoozed items until the snooze ends', async () => {
     fakeMessenger(mailbox());
-    await snoozeFollowup('s1@x', NOW.getTime() + 86_400_000);
-    await snoozeFollowup('r8@x', Infinity);
+    await snoozeFollowup('s1@x', NOW.getTime() + 86_400_000, NOW.getTime());
+    await snoozeFollowup('r8@x', Infinity, NOW.getTime());
     const r = await findFollowups(opts);
     expect(r.waitingOnThem.map((i) => i.header.id)).not.toContain(1);
     expect(r.waitingOnMe.map((i) => i.header.id)).not.toContain(8);
