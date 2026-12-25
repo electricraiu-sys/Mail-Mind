@@ -1,4 +1,5 @@
 import type { LlmClient } from './llm';
+import type { MessageHeader } from './types';
 import { getJunkSenders, getKeptSenders, indexKept } from './feedback';
 import { collectMessages, getMyAddresses, hasUse } from './mail';
 import { groupBySender, scoreGroups } from './triage';
@@ -67,6 +68,23 @@ function advance(state: BackfillState, hadMail: boolean, now: number): void {
   if (state.emptyMonths >= EMPTY_MONTHS_TO_FINISH || Number(state.month.slice(0, 4)) < EARLIEST_YEAR) state.finishedAt = now;
 }
 
+/**
+ * The emails of the month being scanned, kept in memory between steps: searching a month makes Thunderbird walk
+ * the whole mailbox, so it shouldn't happen again for every 10 senders.
+ */
+export interface MonthCache {
+  /** The pass and month `headers` belong to; empty = nothing kept. */
+  key: string;
+  at: number;
+  headers: MessageHeader[];
+  complete: boolean;
+}
+export const newMonthCache = (): MonthCache => ({ key: '', at: 0, headers: [], complete: true });
+export function clearMonthCache(c: MonthCache): void {
+  Object.assign(c, newMonthCache());
+}
+const CACHE_MS = 30 * 60_000;
+
 export type BackfillOutcome = 'scored' | 'advanced' | 'finished' | 'idle';
 
 /**
@@ -82,6 +100,8 @@ export async function runBackfillStep(deps: {
   scoreJunk?: boolean;
   /** Place senders in the user's smart categories once their junk scores are done (default false). */
   placeCategories?: boolean;
+  /** Pass the same one to every step so a month is searched once, not once per batch of senders. */
+  cache?: MonthCache;
 }): Promise<BackfillOutcome> {
   const scoreJunk = deps.scoreJunk ?? true;
   const now = deps.now ?? Date.now();
@@ -93,11 +113,18 @@ export async function runBackfillStep(deps: {
   }
   state.lastRunAt = now;
 
-  const stats = { scanned: 0, complete: true };
-  const headers = await collectMessages(
-    { fromDate: state.month, toDate: state.month },
-    { signal: deps.signal, stats, deadline: now + QUERY_MS, filter: (h) => !hasUse(h.folder, ...SKIP_FOLDERS) },
-  );
+  const cache = deps.cache ?? newMonthCache();
+  const key = `${state.startedAt}/${state.month}`;
+  const reused = cache.key === key && Date.now() - cache.at < CACHE_MS;
+  if (!reused) {
+    const stats = { scanned: 0, complete: true };
+    const found = await collectMessages(
+      { fromDate: state.month, toDate: state.month },
+      { signal: deps.signal, stats, deadline: Date.now() + QUERY_MS, filter: (h) => !hasUse(h.folder, ...SKIP_FOLDERS) },
+    );
+    Object.assign(cache, { key, at: Date.now(), headers: found, complete: stats.complete });
+  }
+  const { headers, complete } = cache;
   const [mine, kept, junk, saved] = await Promise.all([getMyAddresses(), getKeptSenders().catch(() => []), getJunkSenders().catch(() => []), getSavedVerdicts()]);
   const keptIdx = indexKept(kept);
   const junkIdx = indexKept(junk);
@@ -130,9 +157,16 @@ export async function runBackfillStep(deps: {
     }
   }
 
+  if (!todo.length && reused) {
+    // The kept list is done. Search once more before moving on, for mail that arrived meanwhile.
+    clearMonthCache(cache);
+    return runBackfillStep(deps);
+  }
+
   if (!todo.length) {
+    clearMonthCache(cache);
     // A search that timed out doesn't show the month is empty.
-    advance(state, headers.length > 0 || !stats.complete, now);
+    advance(state, headers.length > 0 || !complete, now);
     await saveState(state);
     return state.finishedAt ? 'finished' : 'advanced';
   }

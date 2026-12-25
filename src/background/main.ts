@@ -5,7 +5,7 @@ import { afterRules, applyRules } from '../core/rules';
 import { getMyAddresses, getSentRecipients, hasUse, NON_MAIL_FOLDERS } from '../core/mail';
 import { parseAddress } from '../core/text';
 import { forgetSenders, scoreNewMail } from '../core/junkScores';
-import { runBackfillStep, runDiscoveryStep } from '../core/backfill';
+import { clearMonthCache, newMonthCache, runBackfillStep, runDiscoveryStep } from '../core/backfill';
 import { noteTagError, runTagBackfillStep, newTagQueue, TAG_BATCH } from '../core/tagBackfill';
 import { refreshContextInfo, SMALL_CONTEXT } from '../core/contextSize';
 import { groupBySender, scoreGroups } from '../core/triage';
@@ -172,6 +172,7 @@ messenger.messages.onNewMailReceived.addListener(async (folder: any, messageList
 // the "not junk" list: Thunderbird's own spam filter changes this flag too, and only the user should do that.
 messenger.messages.onUpdated?.addListener((message: any, changed: any) => {
   if (!changed || typeof changed.junk !== 'boolean') return;
+  clearMonthCache(scanCache); // it still has the old flag
   const { address } = parseAddress(message?.author ?? '');
   if (address) forgetSenders([address]).catch(() => {});
 });
@@ -189,6 +190,7 @@ const BACKFILL_ALARM = 'mailmind-junk-backfill';
 /** Older mail is tagged for this long before the sender scan gets another turn. */
 const TAG_BUDGET_MS = 50_000;
 const tagQueue = newTagQueue();
+const scanCache = newMonthCache();
 let backfill: AbortController | null = null;
 
 // Anything else that needs the AI (chat, popups, rules, auto-tag, briefing) stops the scan's current request at once.
@@ -266,6 +268,7 @@ async function scanSenders(s: Settings, llm: LlmClient, signal: AbortSignal): Pr
       signal,
       scoreJunk: s.junkBackfill,
       placeCategories: s.smartCategories,
+      cache: scanCache,
     });
     if (outcome !== 'advanced') break;
   }

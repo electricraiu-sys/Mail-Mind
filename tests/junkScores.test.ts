@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { keepSender } from '../src/core/feedback';
 import { runJunkTriage } from '../src/core/triage';
 import { getSavedVerdicts, isFresh, scoreNewMail, VERDICT_TTL_MS, SCORES_VERSION, saveVerdicts, forgetSenders } from '../src/core/junkScores';
-import { getBackfillState, previousMonth, runBackfillStep } from '../src/core/backfill';
+import { getBackfillState, newMonthCache, previousMonth, runBackfillStep } from '../src/core/backfill';
 import { isAiBusy, QUIET_MS } from '../src/core/aiActivity';
 import { LlmClient, llmActivity } from '../src/core/llm';
 import { fakeMessenger, header } from './helpers';
@@ -127,6 +127,25 @@ describe('background scan of older mail', () => {
     expect((await getBackfillState())!.failed).toEqual(['odd@1.com']);
     expect(await runBackfillStep({ llm: useless, now })).toBe('advanced');
     expect((await getBackfillState())!.month).toBe('2021-05');
+  });
+
+  it('searches a busy month once for all its senders, plus a last check before moving on', async () => {
+    const june = new Date('2021-06-02T10:00:00');
+    const api = fakeMessenger(Array.from({ length: 35 }, (_, i) => spam(`s${i}@x${i}.com`, 1, june)).flat());
+    let queries = 0;
+    const query = api.messages.query;
+    api.messages.query = async (q: any) => (queries++, query(q));
+    const { llm, asked } = scriptedLlm('promo');
+    const cache = newMonthCache();
+    for (let i = 0; i < 4; i++) expect(await runBackfillStep({ llm, now, cache })).toBe('scored');
+    expect(queries).toBe(1);
+    const [late] = spam('late@y.com', 1, june);
+    api.store.set(late.id, late);
+    expect(await runBackfillStep({ llm, now, cache })).toBe('scored');
+    expect(await runBackfillStep({ llm, now, cache })).toBe('advanced');
+    expect(new Set(asked).size).toBe(36);
+    expect(asked).toHaveLength(36);
+    expect(queries).toBe(3);
   });
 
   it('stops when aborted and keeps the month', async () => {
