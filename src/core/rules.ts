@@ -3,7 +3,7 @@ import { VERDICTS } from './types';
 import { parseAddress } from './text';
 import { collectMessages, getRawHeaders, getBodyText, type SearchCriteria } from './mail';
 import { executeAction } from './actions';
-import type { LlmClient } from './llm';
+import { isServerDown, type LlmClient } from './llm';
 import { getKeptSenders } from './feedback';
 
 /**
@@ -135,10 +135,24 @@ export async function extrasFor(rule: Rule, h: MessageHeader, llm: LlmClient | n
   return ex;
 }
 
-/** Applies enabled rules to newly arrived messages. First matching rule wins. */
-export async function applyRules(headers: MessageHeader[], llm: LlmClient | null): Promise<number> {
+export interface RulesOutcome {
+  /** Emails an action was applied to. */
+  count: number;
+  /** Message id → the rule applied to it. */
+  applied: Map<number, Rule>;
+  /** Emails whose next possible rule needs the AI (only with `deferAi`); pass them to applyRules again. */
+  deferred: MessageHeader[];
+}
+
+/**
+ * Applies enabled rules to newly arrived messages. First matching rule wins.
+ * With `deferAi`, emails that would need the AI are left for later, so ordinary rules never wait for it.
+ */
+export async function applyRules(headers: MessageHeader[], llm: LlmClient | null, opts: { deferAi?: boolean } = {}): Promise<RulesOutcome> {
+  const out: RulesOutcome = { count: 0, applied: new Map(), deferred: [] };
   const rules = (await getRules()).filter((r) => r.enabled);
-  if (!rules.length || !headers.length) return 0;
+  if (!rules.length || !headers.length) return out;
+  let ai = llm;
   const cache = new Map<number, MatchExtras>();
   const plan = new Map<string, number[]>();
   for (const h of headers) {
@@ -146,9 +160,21 @@ export async function applyRules(headers: MessageHeader[], llm: LlmClient | null
       let ok = cheapMatch(rule, h);
       if (ok === 'needs-extras') {
         try {
-          ok = fullMatch(rule, h, await extrasFor(rule, h, llm, cache));
-        } catch {
+          if (opts.deferAi && rule.match.aiCategory) {
+            // Cheaper condition first: only wait for the AI if the rest of the rule matches.
+            const rest: Rule = { ...rule, match: { ...rule.match, aiCategory: undefined } };
+            if (fullMatch(rest, h, await extrasFor(rest, h, null, cache))) {
+              out.deferred.push(h);
+              break;
+            }
+            ok = false;
+          } else ok = fullMatch(rule, h, await extrasFor(rule, h, ai, cache));
+        } catch (e) {
           ok = false;
+          if (isServerDown(e)) {
+            console.warn('MailMind: AI rules skipped, the AI server is not answering', e);
+            ai = null; // don't wait for it again for every other email
+          }
         }
       }
       if (ok) {
@@ -159,7 +185,6 @@ export async function applyRules(headers: MessageHeader[], llm: LlmClient | null
       }
     }
   }
-  let total = 0;
   for (const [ruleId, ids] of plan) {
     const rule = rules.find((r) => r.id === ruleId)!;
     try {
@@ -168,13 +193,33 @@ export async function applyRules(headers: MessageHeader[], llm: LlmClient | null
         tag: rule.action.tag,
         source: `Rule: ${rule.name}`,
       });
-      total += entry.count;
+      out.count += entry.count;
+      for (const id of ids) out.applied.set(id, rule);
       await updateRule(rule.id, { appliedCount: rule.appliedCount + entry.count });
     } catch (e) {
       console.warn('MailMind rule failed', rule.name, e);
     }
   }
-  return total;
+  return out;
+}
+
+/**
+ * The emails to auto-tag after rules ran: those rules trashed or marked as junk are left out, and moved ones are
+ * looked up again, because moving an email gives it a new id.
+ */
+export async function afterRules(headers: MessageHeader[], applied: Map<number, Rule>): Promise<MessageHeader[]> {
+  const out: MessageHeader[] = [];
+  const deadline = Date.now() + 20_000; // for all of them together; any not found in time just isn't tagged now
+  for (const h of headers) {
+    const action = applied.get(h.id)?.action;
+    if (!action || !['delete', 'mark_junk', 'move', 'archive'].includes(action.kind)) out.push(h);
+    else if ((action.kind === 'move' || action.kind === 'archive') && h.headerMessageId) {
+      const found = await collectMessages({ headerMessageId: h.headerMessageId, folderId: action.folderId }, { limit: 5, deadline }).catch(() => []);
+      const moved = found.find((m) => m.folder?.id !== h.folder?.id) ?? found[0];
+      if (moved) out.push(moved);
+    }
+  }
+  return out;
 }
 
 /** Finds existing messages a rule would match (cheap conditions only, plus header checks for the first few). */

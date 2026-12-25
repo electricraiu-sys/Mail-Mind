@@ -1,7 +1,7 @@
 import '../core/aiActivity'; // report this script's AI use so the background junk scan gives way
 import { getSettings, type Settings } from '../core/settings';
 import { LlmClient, describeLlmError } from '../core/llm';
-import { applyRules } from '../core/rules';
+import { afterRules, applyRules } from '../core/rules';
 import { getMyAddresses, getSentRecipients, hasUse, NON_MAIL_FOLDERS } from '../core/mail';
 import { parseAddress } from '../core/text';
 import { forgetSenders, scoreNewMail } from '../core/junkScores';
@@ -119,6 +119,9 @@ messenger.menus.onClicked.addListener(async (info: any) => {
 });
 
 // ---------- Rules on new mail ----------
+/** Shorter than the chat's limit: nobody is watching, and the rest of the new mail is waiting. */
+const NEW_MAIL_IDLE_MS = 2 * 60_000;
+
 messenger.messages.onNewMailReceived.addListener(async (folder: any, messageList: any) => {
   if (hasUse(folder, ...NON_MAIL_FOLDERS)) return;
   const headers = [...(messageList?.messages ?? [])];
@@ -129,11 +132,14 @@ messenger.messages.onNewMailReceived.addListener(async (folder: any, messageList
   }
   try {
     const s = await getSettings();
-    const llm = s.model ? new LlmClient({ baseUrl: s.baseUrl, apiKey: s.apiKey, model: s.model, temperature: 0 }) : null;
-    // Tag first: tags travel with a message when a rule then moves it.
+    const llm = s.model ? new LlmClient({ baseUrl: s.baseUrl, apiKey: s.apiKey, model: s.model, temperature: 0, idleTimeoutMs: NEW_MAIL_IDLE_MS }) : null;
+    // Rules that don't need the AI go first, so a slow or stuck AI server can't hold them up.
+    // Without a model there's no second pass, so nothing may be deferred to it.
+    const first = await applyRules(headers, null, { deferAi: !!llm });
+    // Then tags, before AI rules: tags travel with a message when a rule moves it.
     if (s.autoTag && llm) {
       try {
-        const tagged = await autoTagNew(headers, llm, activeTags(s), Date.now(), allTags(s).map((t) => t.key));
+        const tagged = await autoTagNew(await afterRules(headers, first.applied), llm, activeTags(s), Date.now(), allTags(s).map((t) => t.key));
         await noteTagError(null);
         if (tagged) console.info(`MailMind auto-tagged ${tagged} new message(s)`);
       } catch (e) {
@@ -141,7 +147,7 @@ messenger.messages.onNewMailReceived.addListener(async (folder: any, messageList
         await noteTagError(describeLlmError(e, s.baseUrl));
       }
     }
-    const n = await applyRules(headers, llm);
+    const n = first.count + (llm && first.deferred.length ? (await applyRules(first.deferred, llm)).count : 0);
     if (n) console.info(`MailMind rules handled ${n} new message(s)`);
     // Last, and only if nothing else wants the AI: senders missed here get scored by the background scan or the next clean-up.
     if (s.junkScoreNewMail && llm && !isAiBusy(await getAiActivity())) {

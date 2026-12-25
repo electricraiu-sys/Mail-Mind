@@ -1,3 +1,5 @@
+import { formatDate } from './text';
+
 export interface PromptContext {
   today: Date;
   myAddresses: string[];
@@ -6,7 +8,7 @@ export interface PromptContext {
 }
 
 export function chatSystemPrompt(ctx: PromptContext): string {
-  const today = ctx.today.toISOString().slice(0, 10);
+  const today = formatDate(ctx.today);
   return `You are MailMind, a helpful email assistant running locally inside the user's Thunderbird.
 Today is ${today} (${ctx.today.toLocaleDateString(undefined, { weekday: 'long' })}).
 The user's accounts: ${ctx.accountNames.join(', ') || 'unknown'}. Their own addresses: ${ctx.myAddresses.join(', ') || 'unknown'}.

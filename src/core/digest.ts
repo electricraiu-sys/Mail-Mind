@@ -4,7 +4,7 @@ import type { Settings } from './settings';
 import { collectMessages, getBodyText, getSentRecipients, inboxFolders } from './mail';
 import { findFollowups, type FollowupItem } from './followups';
 import { allTags, type TagDef } from './autotag';
-import { parseAddress, stripQuotedText, truncate } from './text';
+import { formatDate, parseAddress, stripQuotedText, truncate } from './text';
 
 /** Daily briefing: unread overview, important mail with one-line summaries, and due follow-ups. */
 
@@ -85,7 +85,7 @@ async function summarize(llm: LlmClient, items: MessageHeader[], signal?: AbortS
 const toFollowup = (it: FollowupItem): DigestFollowup => ({ id: it.header.id, person: it.counterpart, subject: it.header.subject, ageDays: it.ageDays });
 
 export async function buildDigest(llm: LlmClient | null, settings: Pick<Settings, 'followupDays' | 'followupLookbackDays'> & { customTags?: TagDef[] }, since: number, now = new Date(), signal?: AbortSignal): Promise<Digest> {
-  const fromDate = new Date(since).toISOString().slice(0, 10);
+  const fromDate = formatDate(new Date(since));
   const unread: MessageHeader[] = [];
   for (const f of await inboxFolders()) {
     const list = await collectMessages({ folderId: f.id, fromDate, unread: true }, { limit: 2000, signal }).catch(() => []);

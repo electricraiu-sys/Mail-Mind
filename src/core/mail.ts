@@ -1,5 +1,5 @@
 import type { MailFolder, MessageHeader } from './types';
-import { htmlToText, parseAddress, normalizeWhitespace, stripQuotedText, truncate, parseMessageIds } from './text';
+import { formatDate, htmlToText, parseAddress, normalizeWhitespace, stripQuotedText, truncate, parseMessageIds } from './text';
 
 /** Thin, defensive wrappers around Thunderbird's messenger.* APIs (TB 128+, MV3). */
 
@@ -442,7 +442,7 @@ export async function getStyleSamples(count = 3): Promise<string[]> {
 }
 
 export function headerLine(m: MessageHeader): string {
-  const date = m.date ? new Date(m.date).toISOString().slice(0, 10) : '';
+  const date = formatDate(m.date);
   const flags = [m.read ? '' : 'unread', m.flagged ? 'flagged' : '', m.junk ? 'junk' : ''].filter(Boolean).join(',');
   return `[${m.id}] ${date} | ${m.author} | ${m.subject || '(no subject)'} | ${m.folder?.path ?? ''}${flags ? ' | ' + flags : ''}`;
 }

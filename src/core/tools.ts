@@ -22,7 +22,7 @@ import { getRules, validateRule, previewRule, RULE_ACTIONS, type Rule, type Rule
 import { semanticSearch } from './embeddings';
 import { findAbout, type TopicResult } from './topic';
 import { collectAttachments, summarizeAttachments, type AttachmentRow } from './attachments';
-import { parseAddress, stripQuotedText, truncate } from './text';
+import { formatDate, parseAddress, stripQuotedText, truncate } from './text';
 import { getThread, threadBlock } from './thread';
 import { extractEvents, type Extracted } from './events';
 import { findFollowups, summarizeFollowups, type FollowupResult } from './followups';
@@ -573,7 +573,7 @@ export function createTools(deps: ToolDeps): ToolHandler[] {
       [],
       async (a, signal) => {
         const c = criteriaFrom(a);
-        if (!c.fromDate && !c.toDate) c.fromDate = new Date(Date.now() - 365 * 86_400_000).toISOString().slice(0, 10);
+        if (!c.fromDate && !c.toDate) c.fromDate = formatDate(new Date(Date.now() - 365 * 86_400_000));
         const r = await findSubscriptions(c, { signal, onProgress: (l, f) => ui.progress(l, f) });
         ui.showSubscriptions(r);
         return summarizeSubscriptions(r);
@@ -629,7 +629,7 @@ export function createTools(deps: ToolDeps): ToolHandler[] {
       async (a, signal) => {
         ui.progress('Looking for topics in your mail…');
         const criteria = criteriaFrom(a);
-        if (!criteria.fromDate && !criteria.toDate) criteria.fromDate = new Date(Date.now() - 90 * 86_400_000).toISOString().slice(0, 10);
+        if (!criteria.fromDate && !criteria.toDate) criteria.fromDate = formatDate(new Date(Date.now() - 90 * 86_400_000));
         const msgs = await collectMessages(criteria, { limit: 5000, signal, onProgress: (n) => ui.progress(`Scanned ${n}…`) });
         const groups = groupBySender(msgs, await getMyAddresses());
         scoreGroups(groups);

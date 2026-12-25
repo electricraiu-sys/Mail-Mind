@@ -60,13 +60,36 @@ function msgChars(m: ChatMessage): number {
   return (m.content?.length ?? 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
 }
 
-/** Drops the oldest turns so the prompt fits a small local context window. Never starts on a tool result. */
+const isToolResult = (m: ChatMessage) => m.role === 'tool' || (m.role === 'user' && !!m.content?.startsWith('[TOOL RESULT'));
+/** Something the user asked, not a tool result (compatibility mode sends those with the user role too). */
+const isQuestion = (m: ChatMessage) => m.role === 'user' && !isToolResult(m);
+
+/** What an older tool result is cut to when the current request alone is over budget. */
+const OLD_RESULT_CHARS = 300;
+const MIN_LAST_RESULT_CHARS = 1000;
+
+/**
+ * Makes the prompt fit a small local context window. Drops whole old turns first; the current turn always keeps
+ * the user's question and every tool call with its result, but older results in it are shortened if needed.
+ */
 export function trimHistory(history: ChatMessage[], budget: number): ChatMessage[] {
-  const out = [...history];
+  let out = [...history];
   let total = out.reduce((n, m) => n + msgChars(m), 0);
-  while (out.length > 1 && total > budget) {
-    total -= msgChars(out.shift()!);
-    while (out.length > 1 && out[0].role !== 'user') total -= msgChars(out.shift()!);
+  while (total > budget) {
+    const next = out.findIndex((m, i) => i > 0 && isQuestion(m));
+    if (next < 0) break;
+    total -= out.slice(0, next).reduce((n, m) => n + msgChars(m), 0);
+    out = out.slice(next);
+  }
+  const results = out.flatMap((m, i) => (isToolResult(m) ? [i] : []));
+  const last = results[results.length - 1];
+  for (const i of results) {
+    if (total <= budget) break;
+    const content = out[i].content ?? '';
+    const max = i === last ? Math.max(MIN_LAST_RESULT_CHARS, content.length - (total - budget)) : OLD_RESULT_CHARS;
+    const short = truncate(content, max);
+    total -= content.length - short.length;
+    out[i] = { ...out[i], content: short };
   }
   return out;
 }

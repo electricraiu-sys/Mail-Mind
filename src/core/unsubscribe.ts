@@ -2,6 +2,7 @@ import type { MessageHeader, Verdict } from './types';
 import { collectMessages, getMyAddresses, getRawHeaders, getSentRecipients, hasUse, type SearchCriteria } from './mail';
 import { groupBySender, mapLimit, scoreGroups, type SenderGroup } from './triage';
 import { originPattern } from './settings';
+import { formatDate } from './text';
 
 /**
  * Unsubscribe assistant. Finding subscriptions is read-only. Unsubscribing contacts the sender's
@@ -163,8 +164,8 @@ function toSubscription(
     unread: g.unread,
     openRate: g.count ? (g.count - g.unread) / g.count : 0,
     perMonth: Math.round((g.count / months) * 10) / 10,
-    firstDate: g.firstDate.slice(0, 10),
-    lastDate: g.lastDate.slice(0, 10),
+    firstDate: formatDate(g.firstDate),
+    lastDate: formatDate(g.lastDate),
     info: i.info,
     listId: i.listId,
     verdict: g.verdict,

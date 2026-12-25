@@ -1,9 +1,9 @@
 import type { MessageHeader } from './types';
-import type { LlmClient } from './llm';
+import { isServerDown, type LlmClient } from './llm';
 import { executeAction } from './actions';
 import { collectMessages, getBodyText, inboxFolders } from './mail';
 import { mapLimit } from './triage';
-import { truncate } from './text';
+import { formatDate, truncate } from './text';
 
 /**
  * Optional AI tagging of new mail. Tags are cheap to reverse and every batch goes through
@@ -176,13 +176,16 @@ export async function classifyMany(
   const byTag = new Map<string, number[]>();
   const skip = new Set([...TAG_KEYS, ...defs.map((t) => t.key), ...(opts.skipKeys ?? [])]);
   let done = 0;
+  let down: unknown;
   await mapLimit(headers, 2, async (h) => {
     if (opts.signal?.aborted) return;
     try {
       if ((h.tags ?? []).some((t) => skip.has(t))) return; // already tagged
+      if (down) throw down; // don't wait for a dead server once per email
       const tag = await classifyForTag(llm, h, await getBodyText(h.id).catch(() => ''), defs, opts.signal);
       if (tag) byTag.set(tag, [...(byTag.get(tag) ?? []), h.id]);
     } catch (e) {
+      if (isServerDown(e)) down = e;
       opts.onError?.(e);
     } finally {
       opts.onProgress?.(++done, headers.length);
@@ -259,7 +262,7 @@ export async function suggestNewTags(llm: LlmClient, headers: MessageHeader[], e
 
 /** Recent inbox mail (last `days` days, newest first) to base tag ideas on. */
 export async function recentForTagIdeas(days = 30, signal?: AbortSignal): Promise<MessageHeader[]> {
-  const fromDate = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+  const fromDate = formatDate(new Date(Date.now() - days * 86_400_000));
   const all: MessageHeader[] = [];
   for (const f of await inboxFolders()) {
     all.push(...(await collectMessages({ folderId: f.id, fromDate }, { limit: 300, signal, deadline: Date.now() + 20_000 }).catch(() => [])));

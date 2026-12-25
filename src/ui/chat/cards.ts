@@ -412,7 +412,7 @@ export function senderReviewCard(result: TriageResult, deps: CardDeps): SenderRe
           { class: 'sender-name' },
           el('strong', null, g.name || g.address),
           g.name ? el('span', { class: 'muted small' }, ` ${g.address}`) : null,
-          el('div', { class: 'small muted' }, `${plural(live.length, 'email')} · ${unread === live.length ? 'never opened' : `${unread} unread`} · ${g.firstDate.slice(0, 10)} → ${g.lastDate.slice(0, 10)}`),
+          el('div', { class: 'small muted' }, `${plural(live.length, 'email')} · ${unread === live.length ? 'never opened' : `${unread} unread`} · ${formatDate(g.firstDate)} → ${formatDate(g.lastDate)}`),
           el('div', { class: 'small reason' }, `${g.reason}${g.source === 'ai' ? ' (AI)' : ''}`, g.aiPending ? el('span', { class: 'pending' }, ' · AI reviewing…') : null),
           caution,
         ),

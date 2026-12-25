@@ -1,6 +1,6 @@
 import type { MessageHeader, Verdict } from './types';
 import { VERDICTS } from './types';
-import { parseAddress, domainOf } from './text';
+import { formatDate, parseAddress, domainOf } from './text';
 import type { LlmClient } from './llm';
 import { feedbackPromptHint, getEmailFeedback, getJunkSenders, getKeptSenders, indexEmailFeedback, indexKept, type EmailFeedbackIndex, type EmailVerdict, type KeptIndex } from './feedback';
 import { applySavedVerdicts, getSavedVerdicts, saveVerdicts } from './junkScores';
@@ -220,7 +220,7 @@ export function groupBySender(headers: MessageHeader[], myAddresses: string[] = 
     g.messages.push({
       id: h.id,
       subject: h.subject || '(no subject)',
-      date: date.slice(0, 10),
+      date: formatDate(h.date),
       read: !!h.read,
       flagged: !!h.flagged,
       folderPath: h.folder?.path ?? '',

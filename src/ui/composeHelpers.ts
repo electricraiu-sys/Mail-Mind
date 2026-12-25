@@ -38,14 +38,20 @@ export async function insertIntoCompose(tabId: number, text: string, mode: 'prep
   await messenger.compose.setComposeDetails(tabId, { body: `${before}${nextInner}${after}` });
 }
 
+/** True if the HTML has links, pictures or styling that a plain-text rewrite would lose. */
+export function hasFormatting(html: string): boolean {
+  return /<(a|img|table|ul|ol|b|strong|i|em|u|s|font|h[1-6]|pre|code)\b|<(span|p|div)\b[^>]*\bstyle=/i.test(html);
+}
+
 /** The user's own text in the compose window (without quote/signature), as plain text. */
-export async function readOwnText(tabId: number): Promise<{ text: string; isPlainText: boolean; subject: string; details: any }> {
+export async function readOwnText(tabId: number): Promise<{ text: string; hasFormatting: boolean; isPlainText: boolean; subject: string; details: any }> {
   const d = await detailsWhenReady(tabId);
   if (d.isPlainText) {
-    return { text: splitComposeBody(d.plainTextBody ?? '', false).own.trim(), isPlainText: true, subject: d.subject ?? '', details: d };
+    return { text: splitComposeBody(d.plainTextBody ?? '', false).own.trim(), hasFormatting: false, isPlainText: true, subject: d.subject ?? '', details: d };
   }
   const { inner } = bodyInner(d.body ?? '');
-  return { text: htmlToText(splitComposeBody(inner, true).own), isPlainText: false, subject: d.subject ?? '', details: d };
+  const own = splitComposeBody(inner, true).own;
+  return { text: htmlToText(own), hasFormatting: hasFormatting(own), isPlainText: false, subject: d.subject ?? '', details: d };
 }
 
 /** Full compose text including quotes (for review). */

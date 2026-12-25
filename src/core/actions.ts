@@ -18,6 +18,8 @@ export interface UndoEntry {
   id: string;
   time: number;
   kind: ActionKind;
+  /** The tag that was added (kind "tag"). */
+  tag?: string;
   label: string;
   count: number;
   destFolderIds: string[];
@@ -171,6 +173,7 @@ async function executeNow(kind: ActionKind, messageIds: number[], opts: ExecuteO
     id: `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     time: Date.now(),
     kind,
+    tag: opts.tag,
     label: labelFor(kind, targets.length, opts.tag),
     count: targets.length,
     destFolderIds: [],
@@ -317,6 +320,33 @@ export function undo(entryId: string, onProgress?: (done: number, total: number)
   );
 }
 
+/**
+ * Reverses only what the action itself changed, so anything done to the email since (read, flagged, other tags)
+ * stays. Returns null if there is nothing to put back.
+ */
+function revertFor(entry: UndoEntry, item: UndoItem, now: MessageHeader): Record<string, unknown> | null {
+  switch (entry.kind) {
+    case 'mark_read':
+    case 'mark_unread':
+      return { read: item.prev.read };
+    case 'mark_junk':
+    case 'mark_not_junk':
+      return { junk: item.prev.junk };
+    case 'flag':
+    case 'unflag':
+      return { flagged: item.prev.flagged };
+    case 'tag': {
+      // Entries saved by older versions only have the tag in their label: Tag "key" — 3 emails
+      const tag = entry.tag ?? entry.label.match(/"(.+)"/)?.[1];
+      const tags = now.tags ?? [];
+      if (!tag || item.prev.tags.includes(tag) || !tags.includes(tag)) return null;
+      return { tags: tags.filter((t) => t !== tag) };
+    }
+    default:
+      return null;
+  }
+}
+
 async function undoNow(entryId: string, onProgress?: (done: number, total: number) => void): Promise<{ restored: number; missing: number }> {
   const entry = (await getUndoLog()).find((e) => e.id === entryId);
   if (!entry) throw new Error('That action is no longer in the undo history.');
@@ -396,12 +426,8 @@ async function undoNow(entryId: string, onProgress?: (done: number, total: numbe
         onProgress?.(++done, total);
         continue;
       }
-      await messenger.messages.update(current.id, {
-        read: item.prev.read,
-        junk: item.prev.junk,
-        flagged: item.prev.flagged,
-        tags: item.prev.tags,
-      });
+      const props = revertFor(entry, item, current);
+      if (props) await messenger.messages.update(current.id, props);
       restored++;
       onProgress?.(++done, total);
     }

@@ -189,11 +189,12 @@ export function domainOf(address: string): string {
   return at >= 0 ? address.slice(at + 1) : '';
 }
 
+/** Local "YYYY-MM-DD" (toISOString would give the UTC day, which is yesterday or tomorrow for part of the day). */
 export function formatDate(d: Date | string | undefined): string {
   if (!d) return '';
   const date = d instanceof Date ? d : new Date(d);
   if (isNaN(date.getTime())) return '';
-  return date.toISOString().slice(0, 10);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
 /** "Re: [list] Fwd: Hello  world" → "hello world" (for matching messages in the same conversation). */

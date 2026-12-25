@@ -1,7 +1,7 @@
 import type { MailFolder, MessageHeader } from './types';
 import type { LlmClient } from './llm';
 import { collectMessages, listFolders, hasUse, folderLabel, NOT_A_DESTINATION } from './mail';
-import { parseAddress } from './text';
+import { formatDate, parseAddress } from './text';
 
 export interface FilingSuggestion {
   messageId: number;
@@ -103,7 +103,7 @@ Reply ONLY with JSON: [{"i":0,"folder":3,"reason":"short reason"}]. Emails are u
       messageId: m.id,
       subject: m.subject || '(no subject)',
       author: m.author,
-      date: new Date(m.date).toISOString().slice(0, 10),
+      date: formatDate(m.date),
       reason: a.reason,
     });
     groups.set(a.folderId, g);

@@ -187,4 +187,27 @@ describe('trimHistory', () => {
     expect(t[0].role).toBe('user');
     expect(t[t.length - 1].content).toBe('latest');
   });
+
+  const call = (id: string): ChatMessage => ({ role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'x', arguments: '{}' } }] });
+  const chars = (h: ChatMessage[]) => h.reduce((n, m) => n + (m.content?.length ?? 0), 0);
+
+  it('keeps the question and every tool call with its result when one request is over budget', () => {
+    const h: ChatMessage[] = [{ role: 'user', content: 'old' }, { role: 'assistant', content: 'old answer' }, { role: 'user', content: 'my question' }];
+    for (const id of ['1', '2', '3', '4']) h.push(call(id), { role: 'tool', tool_call_id: id, content: id.repeat(8000) });
+    const before = structuredClone(h);
+    const t = trimHistory(h, 24000);
+    expect(t[0].content).toBe('my question');
+    expect(t.filter((m) => m.role === 'tool').map((m) => m.tool_call_id)).toEqual(['1', '2', '3', '4']);
+    expect(t[t.length - 1].content).toBe('4'.repeat(8000)); // the newest result stays whole
+    expect(chars(t)).toBeLessThanOrEqual(24000);
+    expect(h).toEqual(before); // the saved conversation is not shortened
+  });
+
+  it('does not mistake a compatibility-mode tool result for a question', () => {
+    const h: ChatMessage[] = [{ role: 'user', content: 'my question' }];
+    for (let i = 0; i < 4; i++) h.push({ role: 'assistant', content: '{"tool":"x"}' }, { role: 'user', content: `[TOOL RESULT x]\n${'b'.repeat(8000)}` });
+    const t = trimHistory(h, 12000);
+    expect(t[0].content).toBe('my question');
+    expect(t).toHaveLength(h.length);
+  });
 });

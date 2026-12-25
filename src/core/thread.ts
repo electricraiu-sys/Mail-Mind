@@ -1,6 +1,6 @@
 import type { MessageHeader } from './types';
 import { collectMessages, findByMessageId, getBodyText, getHeader, getRawHeaders, threadIdsFrom } from './mail';
-import { normalizeSubject, stripQuotedText, truncate } from './text';
+import { formatDate, normalizeSubject, stripQuotedText, truncate } from './text';
 
 /**
  * Rebuilds a conversation around one message: ancestors from References/In-Reply-To,
@@ -22,7 +22,7 @@ export async function getThread(messageId: number, cap = 15): Promise<MessageHea
   const subject = normalizeSubject(start.subject);
   if (subject.length >= 3) {
     const earliest = Math.min(...[...byMid.values()].map((h) => new Date(h.date).getTime()));
-    const candidates = (await collectMessages({ subject, fromDate: new Date(earliest).toISOString().slice(0, 10) }, { limit: 200 }))
+    const candidates = (await collectMessages({ subject, fromDate: formatDate(new Date(earliest)) }, { limit: 200 }))
       .filter((h) => !byMid.has(h.headerMessageId) && normalizeSubject(h.subject) === subject)
       .slice(0, 50);
     for (const h of candidates) {

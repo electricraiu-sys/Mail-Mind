@@ -1,5 +1,6 @@
 import type { MessageHeader } from './types';
 import { getHeaders, listAttachments } from './mail';
+import { formatDate } from './text';
 import { mapLimit } from './triage';
 
 export interface AttachmentRow {
@@ -72,7 +73,7 @@ export async function collectAttachments(
         messageId: h.id,
         subject: h.subject || '(no subject)',
         author: h.author,
-        date: h.date ? new Date(h.date).toISOString().slice(0, 10) : '',
+        date: formatDate(h.date),
         name: a.name || 'attachment',
         size: a.size ?? 0,
         contentType: a.contentType ?? '',

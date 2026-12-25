@@ -8,6 +8,7 @@ import { insertIntoCompose, readOwnText, readFullText } from '../composeHelpers'
 
 const out = $('#out');
 const outActions = $('#outActions');
+const cutNote = $('#cutNote');
 const replaceBtn = $('#btn-replace') as HTMLButtonElement;
 const insertBtn = $('#btn-insert') as HTMLButtonElement;
 const useSubjectBtn = $('#btn-use-subject') as HTMLButtonElement;
@@ -20,12 +21,14 @@ let tabId: number;
 let lastText = '';
 let lastKind: Kind = 'rewrite';
 let controller: AbortController | null = null;
+/** False when the AI's answer was cut off, so it must not replace the user's text. */
+let complete = true;
 
 function setRunning(running: boolean) {
   for (const b of opButtons) b.disabled = running;
   outActions.classList.remove('hidden');
   stopBtn.classList.toggle('hidden', !running);
-  replaceBtn.classList.toggle('hidden', running || lastKind !== 'rewrite');
+  replaceBtn.classList.toggle('hidden', running || lastKind !== 'rewrite' || !complete);
   insertBtn.classList.toggle('hidden', running || lastKind !== 'rewrite');
   useSubjectBtn.classList.toggle('hidden', running || lastKind !== 'subject');
   copyBtn.classList.toggle('hidden', running);
@@ -37,11 +40,13 @@ async function run(kind: Kind, system: string, user: string) {
   controller = new AbortController();
   lastKind = kind;
   lastText = '';
+  complete = true;
+  cutNote.classList.add('hidden');
   out.classList.toggle('plain', kind !== 'review');
   out.textContent = '…';
   setRunning(true);
   try {
-    await llm.chat(
+    const r = await llm.chat(
       [
         { role: 'system', content: system },
         { role: 'user', content: user },
@@ -56,6 +61,8 @@ async function run(kind: Kind, system: string, user: string) {
         },
       },
     );
+    complete = r.finishReason !== 'length';
+    cutNote.classList.toggle('hidden', complete || kind !== 'rewrite');
     lastText = stripThinking(lastText).trim().replace(/^["“]|["”]$/g, '');
     if (kind === 'subject') lastText = lastText.replace(/^subject:\s*/i, '').split('\n')[0].trim();
   } catch (e) {
@@ -68,14 +75,23 @@ async function run(kind: Kind, system: string, user: string) {
 }
 
 async function rewrite(instruction: string) {
-  const { text } = await readOwnText(tabId);
+  const { text, hasFormatting } = await readOwnText(tabId);
+  cutNote.classList.add('hidden');
   if (!text.trim()) {
     out.textContent = 'Write something in the email first (notes are fine).';
     outActions.classList.add('hidden');
     return;
   }
   const s = await getSettings();
-  await run('rewrite', REWRITE_SYSTEM, `Instruction: ${instruction}\n\nEmail text:\n${truncate(text, s.maxCharsPerMessage * 2)}`);
+  // Never rewrite only part of the email: "Replace my text" would then delete the rest.
+  const max = s.maxCharsPerMessage * 2;
+  if (text.length > max) {
+    out.textContent = `This email is too long to rewrite in one go (${text.length.toLocaleString()} characters; the limit is ${max.toLocaleString()}). Your text hasn't been changed. You can raise “Max characters read per email” in MailMind's settings if your model has room for it.`;
+    outActions.classList.add('hidden');
+    return;
+  }
+  replaceBtn.textContent = hasFormatting ? 'Replace (removes links, pictures and formatting)' : 'Replace my text';
+  await run('rewrite', REWRITE_SYSTEM, `Instruction: ${instruction}\n\nEmail text:\n${text}`);
 }
 
 for (const b of document.querySelectorAll<HTMLButtonElement>('button[data-op]')) {

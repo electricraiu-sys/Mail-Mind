@@ -64,6 +64,8 @@ export interface LlmConfig {
    * Every other request reports itself through `llmActivity.hook` so the background scan can pause.
    */
   priority?: 'normal' | 'background';
+  /** Give up when the server sends nothing for this long (default DEFAULT_IDLE_TIMEOUT_MS). Output that keeps coming never times out. */
+  idleTimeoutMs?: number;
 }
 
 /** Set by core/aiActivity.ts; called when a normal-priority request starts and when it ends. */
@@ -75,6 +77,22 @@ export class LlmError extends Error {
     this.name = 'LlmError';
   }
 }
+
+/** The server accepted the request but then sent nothing for too long. */
+export class LlmTimeoutError extends LlmError {
+  constructor(ms: number) {
+    super(`No response for ${Math.round(ms / 1000)} seconds`);
+    this.name = 'LlmTimeoutError';
+  }
+}
+
+/** True when the server is unreachable or hung, so asking about the next email would fail the same way. */
+export function isServerDown(err: unknown): boolean {
+  return err instanceof LlmError && err.status === undefined;
+}
+
+/** Silence allowed before a request is given up. Generous: a big model can take minutes to load and read a long prompt. */
+export const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 
 /** True when the server rejected the request because the model can't use tools. */
 export function isToolsUnsupported(err: unknown): boolean {
@@ -91,6 +109,9 @@ export function describeLlmError(err: unknown, baseUrl: string): string {
     }
     if (err.status === 404) {
       return `The AI server returned 404. Check the base URL (it should usually end in /v1) and that the model name exists. Details: ${err.body?.slice(0, 300) ?? ''}`;
+    }
+    if (err instanceof LlmTimeoutError) {
+      return `The AI server at ${baseUrl} stopped answering (${err.message.toLowerCase()}). It may be stuck or overloaded; try restarting it.`;
     }
     if (err.status === undefined) {
       return `Couldn't reach the AI server at ${baseUrl}. Is Ollama / LM Studio running? (${err.message})`;
@@ -139,13 +160,41 @@ export class LlmClient {
     const report = this.config.priority !== 'background' ? llmActivity.hook : null;
     report?.('start');
     try {
-      return await this.chatInner(messages, opts);
+      return await this.withIdleTimeout(opts.signal, (signal, alive) => this.chatInner(messages, { ...opts, signal }, alive));
     } finally {
       report?.('end');
     }
   }
 
-  private async chatInner(messages: ChatMessage[], opts: ChatOptions): Promise<ChatResult> {
+  /** Runs `fn` with a signal that also fires after a silence; `alive` restarts the clock. */
+  private async withIdleTimeout<T>(outer: AbortSignal | undefined, fn: (signal: AbortSignal, alive: () => void) => Promise<T>): Promise<T> {
+    const ms = this.config.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const alive = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, ms);
+    };
+    if (outer?.aborted) stop();
+    outer?.addEventListener('abort', stop, { once: true });
+    alive();
+    try {
+      return await fn(controller.signal, alive);
+    } catch (e) {
+      if (timedOut && !outer?.aborted) throw new LlmTimeoutError(ms);
+      throw e;
+    } finally {
+      clearTimeout(timer);
+      outer?.removeEventListener('abort', stop);
+    }
+  }
+
+  private async chatInner(messages: ChatMessage[], opts: ChatOptions, alive: () => void): Promise<ChatResult> {
     const body: Record<string, unknown> = {
       model: this.config.model,
       messages,
@@ -165,6 +214,7 @@ export class LlmClient {
       signal: opts.signal,
     });
 
+    alive();
     const type = res.headers.get('content-type') ?? '';
     if (!res.body || type.includes('application/json')) {
       const json = await res.json();
@@ -174,7 +224,7 @@ export class LlmClient {
       if (content) opts.onDelta?.(content);
       return { content, toolCalls: normalizeToolCalls(msg.tool_calls ?? []), finishReason: choice.finish_reason ?? undefined };
     }
-    return readStream(res.body, opts.onDelta);
+    return readStream(res.body, opts.onDelta, alive);
   }
 
   /** One-shot prompt without tools. */
@@ -243,7 +293,7 @@ function normalizeToolCalls(raw: any[]): ToolCall[] {
 }
 
 /** Parses an OpenAI-style SSE stream, accumulating content and tool-call fragments. */
-export async function readStream(body: ReadableStream<Uint8Array>, onDelta?: (t: string) => void): Promise<ChatResult> {
+export async function readStream(body: ReadableStream<Uint8Array>, onDelta?: (t: string) => void, onActivity?: () => void): Promise<ChatResult> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
@@ -287,6 +337,7 @@ export async function readStream(body: ReadableStream<Uint8Array>, onDelta?: (t:
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
+    onActivity?.();
     buffer += decoder.decode(value, { stream: true });
     let nl: number;
     while ((nl = buffer.indexOf('\n')) >= 0) {

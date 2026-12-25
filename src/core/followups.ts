@@ -1,7 +1,7 @@
 import type { MessageHeader } from './types';
 import type { LlmClient } from './llm';
 import { collectMessages, getBodyText, getMyAddresses, getRawHeaders, getSentRecipients, hasUse, sentFolders, threadIdsFrom } from './mail';
-import { normalizeSubject, parseAddress, stripQuotedText, truncate } from './text';
+import { formatDate, normalizeSubject, parseAddress, stripQuotedText, truncate } from './text';
 
 /**
  * Follow-up tracker:
@@ -149,7 +149,7 @@ export async function findFollowups(opts: FollowupOptions): Promise<FollowupResu
   const max = opts.max ?? 40;
   const since = new Date(now.getTime() - opts.lookbackDays * DAY);
   const cutoff = now.getTime() - opts.days * DAY;
-  const fromDate = since.toISOString().slice(0, 10);
+  const fromDate = formatDate(since);
   const mine = new Set((await getMyAddresses()).map((a) => a.toLowerCase()));
 
   p('Reading your sent mail…');
